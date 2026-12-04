@@ -73,6 +73,8 @@ container memory modest.
 2. **`seat_hold` table:** id, userId, showId, expiresAt, status `ACTIVE|RELEASED|EXPIRED|CONVERTED`, createdAt, version;
    `ShowSeat.holdId` references it.
 3. **Redis lock value is `{holdId}`** (not userId), `SET NX EX 300`; release/sweep use Lua compare-and-delete.
+   Key = `seat:{<showId>}:<seatId>` with **literal braces** around the show id (Redis Cluster hash tag: one slot per
+   show, so the multi-seat Lua scripts stay cluster-safe). Approved 4 Dec 2026 (P3).
 4. **booking → catalog over REST:** `RestClient` to catalog's internal endpoints directly (not via gateway), base URL
    from env var, connect/read timeouts, layout + prices cached.
 5. **JWT access token carries `email` and `name` claims;** booking copies them into Kafka events. notification never calls auth.

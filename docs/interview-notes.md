@@ -235,3 +235,182 @@ resolution failed". Builds during development ran on a copy of the repo in a scr
 - Deleting a show doesn't check for bookings (booking-service owns those). Add a guard once P3/P5 exist.
 - CI (P13): the Jenkins agent needs the `seatlock/minio:2025-10-15` image built (`docker compose build minio`)
   before the catalog ITs run.
+
+## P3 – Booking core
+
+### Why, for interviews
+
+**The problem.** Two people click the same seat in the same millisecond. Exactly one may get it, and a group of
+seats (A1+A2) is all-or-nothing: you never get half your seats.
+
+**Two independent guards; either one alone stops a double booking**
+1. **Redis lock per seat:** `SET seat:{showId}:{seatId} <holdId> NX EX 300`, done for all seats of a request by one
+   Lua script. It is the *fast gate*: of 100 concurrent requests for A1, 99 are rejected in Redis in about a
+   millisecond and never touch PostgreSQL. Without it, the database would take the whole thundering herd: 100
+   transactions queueing on the same row lock.
+2. **PostgreSQL conditional update:**
+   `UPDATE show_seats SET status='HELD', hold_id=?, … , version = version + 1 WHERE show_id=? AND seat_id IN (…) AND
+   status='AVAILABLE'` (or a HELD seat whose hold has expired), inside the transaction that inserts the `seat_holds`
+   row.
+   - PostgreSQL row-locks every row it updates, so two racing transactions are serialised. The second one re-checks
+     the `WHERE` after the first commits and updates 0 rows.
+   - If the updated count is less than the number of seats asked for, we throw and the whole transaction rolls back:
+     no partial hold.
+   - This is the **source of truth**, so it stays correct when Redis lies: a lost key, a failover to a replica that
+     missed the write, or Redis being down.
+
+**Why both Redis and `@Version`, and where `@Version` is used**
+- Redis is fast but not durable or authoritative: keys can vanish (failover, a restart with no persistence) and
+  the lock and the DB are two systems that can disagree. The DB is durable and transactional, but every rejected
+  request would cost a transaction and a row-lock wait. Redis takes the load; the DB guarantees correctness.
+- `show_seats.version`: the conditional updates bump it. Any code that loads a `ShowSeat` entity and saves it later
+  then fails with `OptimisticLockException` instead of overwriting a newer state. Optimistic locking is "compare
+  the version you read with the current one".
+- `seat_holds.version`: this one decides real races. A user's release, the sweeper on another replica and
+  (in P5) checkout may all try to close the same hold. Each one loads the hold, changes its status and flushes
+  `UPDATE seat_holds … WHERE id=? AND version=?`; only the first matches. The others get an optimistic-locking
+  failure and treat the hold as already closed. No `SELECT … FOR UPDATE` and no distributed lock needed.
+- Why the conditional `UPDATE … WHERE status='AVAILABLE'` for seats instead of load-check-save with `@Version`: it
+  is one round trip for N seats, it states the business rule in the SQL itself, and it needs no read first. It is
+  still optimistic: it compares the state instead of a version number.
+
+**Why Lua scripts**
+- A multi-seat hold needs "check every key, then set every key" as one step. Separate `SET NX` calls would let two
+  overlapping requests (A1+A2 and A2+A3) each lock one seat and then have to undo, and a crash in between would leave
+  half-locked seats. Redis runs a Lua script atomically: no other command runs in the middle. So it is all seats or
+  none, with no rollback path.
+- **Release must be compare-and-delete** (`if GET == holdId then DEL`), also atomic in Lua. A plain `DEL` after
+  `GET` could race: my lock expires, someone else takes the seat, and then my late `DEL` frees *their* lock. That is
+  why the lock value is the holdId and not the userId (decision 3): it identifies exactly which hold owns the lock.
+- `MULTI`/`EXEC` wouldn't work: a transaction can't branch on a value it reads inside it.
+- **Key `seat:{<showId>}:A7` with literal braces** is a Redis Cluster *hash tag*. Only the part in braces picks the
+  slot, so all of a show's keys share one slot and a multi-key script is legal on a cluster (otherwise you get
+  `CROSSSLOT`). On a single node it changes nothing.
+
+**Order of operations in a hold (`HoldService`)**
+1. Validate the request (count ≤ 10, no duplicates).
+2. Fetch the show from catalog (cached): it must exist and not have started, and the seats must be in its layout.
+3. Create the seat rows lazily (`INSERT … ON CONFLICT DO NOTHING`, idempotent).
+4. Enforce one active hold per user per show.
+   - The service checks first, and a partial unique index `(user_id, show_id) WHERE status='ACTIVE'` backs the
+     check up.
+   - A user's own hold that has expired but not yet been swept is expired inline, so it doesn't block them.
+5. Generate the `holdId` in Java: it is the lock value, needed before the row exists.
+6. Redis Lua acquire. A conflict means 409 with the taken seat ids.
+7. DB transaction: insert `seat_holds`, then the conditional update. If that fails, run the Redis compare-and-delete
+   (compensation) and rethrow.
+- **Redis is never called inside a DB transaction:** a slow Redis would otherwise hold a pooled connection and row
+  locks.
+- `expiresAt` is computed after Redis accepted, so the DB expiry is not earlier than the lock's. **Either order is
+  still safe:**
+  - If Redis expires first, a new request passes Redis, but the DB refuses because the seat is still HELD and
+    unexpired. 409, and the Redis locks are given back.
+  - If the DB expires first, Redis still rejects. 409; retry in a moment.
+
+**Failure modes (the interview favourite)**
+
+| What happens | What the system does |
+|---|---|
+| **Redis down** (timeout 2 s) | *Fail open to the DB.* The Lua call throws `DataAccessException`, we log a WARN, increment `seatlock_hold_redis_fallbacks_total`, and continue with the DB guard alone. Correctness holds (row locks serialise); we only lose the fast path and pay the 2 s timeout per hold. Release and sweep treat Redis deletes as best-effort. Verified in the smoke test by `docker pause`-ing Redis: the hold succeeded in 2.0 s. |
+| **Lock expired but DB still HELD** (sweeper hasn't run yet) | The DB condition treats `HELD AND hold_expires_at <= now` as free, so a new hold can take the seat right away. When the sweeper later expires the old hold, it frees only seats still carrying the *old* hold_id (`WHERE hold_id = ?`) and deletes Redis keys only if they still contain the old holdId. The new hold is untouched. Tested in `HoldExpiryIT`. |
+| **Crash between Redis and DB** (locks set, no DB row) | The orphan locks expire after their TTL (≤ 5 min). Meanwhile those seats look AVAILABLE in the seat map but a hold gets 409 from Redis. That's a small, bounded availability loss with no correctness loss: the DB never says HELD without a hold row. |
+| **Crash after DB commit, before Redis release** (release/sweep) | The DB is already right (seats AVAILABLE). The stale locks block new holds until their TTL ends, as above. |
+| **DB rejects after Redis accepted** (lost key, Redis down then back) | The transaction rolls back completely; compensation deletes this hold's locks (compare-and-delete). Tested by deleting a key in `HoldConcurrencyIT`. |
+| **Same user, two requests at once** | Both pass the service check; the partial unique index rejects the second insert, which is mapped to 409 `active-hold-exists` and compensated. |
+| **Two replicas sweep the same hold** | Both may load it; `@Version` lets one commit, the other gets an optimistic-lock failure and skips. Conditional updates make repeats harmless. No ShedLock needed. |
+| **catalog-service slow or down** | `RestClient` has 2 s connect / 3 s read timeouts. Failures become 503 `catalog-unavailable` instead of piling up blocked threads. Shows already cached (60 s) keep working. |
+
+**Sweeper**
+- `@Scheduled(fixedDelay)` every 10 s, a batch of 100 holds, oldest first. Each hold is closed in its own
+  transaction, so one bad hold can't stop the batch.
+- Fixed *delay* (not rate), so runs never overlap within an instance.
+- It isn't needed for correctness (expired holds are already treated as free). It keeps the seat map and hold
+  statuses accurate and tidies Redis. With many replicas, `FOR UPDATE SKIP LOCKED` would split the work instead of
+  duplicating the reads.
+
+**Catalog client (decision 4)**
+- `RestClient` straight to `catalog:8082/internal/v1/shows/{id}`, not via the gateway; the gateway never exposes
+  `/internal/**`.
+- **Token relay:** an interceptor copies the caller's `Authorization` header. catalog re-validates the JWT
+  (decision 6), so no service account is needed.
+- **Local Caffeine cache, 60 s, `@Cacheable(sync = true)`:** a show's seats never change once it has shows, and
+  prices change rarely. `sync` collapses concurrent misses into a single call, so 100 first requests make one catalog
+  call (asserted in the concurrency IT). Errors are not cached.
+- **Local, not Redis:** the data is small and the cache keeps working when Redis is down.
+
+**Data model**
+- `show_seats` is created **lazily** from catalog's layout on first use (seat map or hold), so catalog never has to
+  notify booking. Inserts use the same (layout) order everywhere, so concurrent initialisers wait for each other
+  instead of deadlocking.
+- **CHECK constraints keep each row consistent:** HELD ⇒ hold_id, held_by and expiry all set; AVAILABLE ⇒ all null.
+- `seat_holds.seat_ids` keeps a closed hold's seats (needed to delete the right Redis keys, and later by P5).
+- `bookings.hold_id` is unique, so a retried checkout can never book twice (P5).
+
+**Metrics**
+- `seatlock_seat_holds_active` is a gauge computed from the DB at scrape time over a partial index. It is a global
+  truth, so it is correct after restarts and the same on all replicas: use `max()`, not `sum()`, in Grafana.
+- `seatlock_hold_requests_total{outcome}`: held, seats_unavailable, active_hold_exists, rejected, error.
+- `seatlock_holds_closed_total{reason}`: released, expired.
+- `seatlock_hold_redis_fallbacks_total` is the one to alert on.
+
+**Tests**
+- **`HoldConcurrencyIT`, the headline test:**
+  - 100 users fire at seat A1 at once over real HTTP, released by a start gate (`CountDownLatch`). The result is
+    exactly 1×201 and 99×409 ProblemDetail listing `["A1"]`.
+  - Afterwards one HELD row owned by the winner, one hold row, and the Redis value equals the winning holdId with a
+    TTL.
+  - Timing: about 160 ms with a warm JVM, 1.3–2.2 s when run cold.
+  - Overlapping A1+A2 vs A2+A3 (50 threads): one winner, no partial holds in either store.
+  - Redis lost the key: the DB alone refuses.
+- **`HoldExpiryIT`:** its own context with a 2 s TTL and the sweeper turned off, so the test calls `sweep()` itself
+  and every step is deterministic. It covers expiry, takeover before the sweep, and a user's own stale hold.
+- **`SeatLocksIT`:** the Lua scripts against real Redis.
+- **`CatalogClientIT`:** real HTTP against WireMock, covering token relay, the cache, 404, timeout and 500.
+- **`HoldApiIT`:** the API end to end, plus the Prometheus output.
+- **`HoldServiceTest`:** the ordering rules, with mocks. A Redis conflict never touches the DB, a DB refusal
+  compensates Redis, and Redis down falls back to the DB.
+
+**Likely questions, short answers**
+- *"Why not just a DB lock?"*
+  - The DB alone would be correct. We do the same check there.
+  - Redis is about load: rejecting 99 % of a stampede in memory instead of queueing 100 transactions on one row
+    lock.
+- *"Why not pessimistic locking (`SELECT … FOR UPDATE`)?"*
+  - It holds row locks across the read-modify-write and makes losers wait instead of failing fast.
+  - A conditional UPDATE does the check and the write in one statement.
+- *"What if the Redis lock expires while the user is paying?"*
+  - P5's checkout converts with `WHERE hold_id = ? AND status = 'HELD' AND hold_expires_at > now`, so an expired
+    hold can't be confirmed even if its seat was retaken.
+  - The DB decides; the TTL only bounds how long a lock can linger.
+- *"Redlock?"*
+  - Not needed. Redis isn't the source of truth here, so we don't need a lock that is correct across Redis node
+    failures. The DB check covers that.
+- *"How do you know it works?"*
+  - The 100-thread IT asserts both stores agree afterwards.
+  - The lost-key IT proves the DB alone holds the line.
+
+### Deviations from plan
+- **Hold endpoints are nested:** `GET`/`DELETE /api/v1/shows/{showId}/holds/{holdId}` (decision 1), not the
+  playbook's `/api/v1/holds/{id}`.
+- **`GET /seats` needs a token,** because booking forwards it to catalog.
+- **Lock key has literal braces:** `seat:{<showId>}:A7`, a Cluster hash tag. You approved this, and CLAUDE.md
+  decision 3 has a note.
+- **Redis down → fail open to the DB guard** (you approved this) rather than 503.
+- **`seat_holds` has `seat_ids`, `amount` and `updated_at`** on top of decision 2's columns.
+- **Hold TTL is whole seconds** (`SET … EX`, as specified); the config is validated as ≥ 1 s.
+- **Metrics:** the outcome counter uses `rejected` for 400/404/409-show-started. The Redis fallback is its own
+  counter, not an outcome, because a fallback request still ends as held or unavailable.
+- **The planned `BookingRepositoryIT` became `SchemaIT`:** it tests the DB constraints (one active hold, consistent
+  seat rows, unique booking per hold).
+- **`Booking` has no state transitions yet;** P5 adds them.
+
+### Follow-ups
+- **P4:** publish a seat-change event after each commit (hold, release, expire, takeover) to Redis pub/sub → STOMP.
+- **P5:** checkout converts ACTIVE → CONVERTED with the conditional update above. Then `release` of a converted hold
+  already answers 409 `hold-converted`.
+- **During a Redis outage every hold waits the 2 s timeout.** A circuit breaker (e.g. Resilience4j) could skip Redis
+  for a while after a few failures.
+- **P6:** a stricter rate limit on `POST …/holds` at the gateway.
+- **The seat map shows an expired hold as HELD until the next sweep (≤ 10 s).** It could be computed as AVAILABLE
+  on read instead.
+- **Catalog's show delete/reschedule still doesn't check holds or bookings** (P2 open item).

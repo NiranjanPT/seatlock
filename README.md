@@ -67,16 +67,21 @@ set -a; . ./.env; set +a
 ./mvnw -pl common install -DskipTests     # once, so the service can resolve the shared module
 ./mvnw -pl auth-service spring-boot:run
 SPRING_PROFILES_ACTIVE=demo ./mvnw -pl catalog-service spring-boot:run   # "demo" seeds movies, theatres, shows
+./mvnw -pl booking-service spring-boot:run                               # needs catalog-service running
 ```
 
 | Service | Swagger UI | OpenAPI JSON |
 |---|---|---|
 | auth-service | http://localhost:8081/swagger-ui.html | http://localhost:8081/v3/api-docs |
 | catalog-service | http://localhost:8082/swagger-ui.html | http://localhost:8082/v3/api-docs |
+| booking-service | http://localhost:8083/swagger-ui.html | http://localhost:8083/v3/api-docs |
 
 catalog-service also reads `REDIS_HOST`/`REDIS_PORT` (default `localhost:6379`), `S3_ENDPOINT` (default
 `http://localhost:9002`, MinIO), `S3_BUCKET` (`posters`), `S3_REGION` (`us-east-1`), `S3_PATH_STYLE` (`true`) and
 `CATALOG_TIME_ZONE` (`Asia/Kolkata`).
+
+booking-service also reads `REDIS_HOST`/`REDIS_PORT`, `CATALOG_URL` (default `http://localhost:8082`, catalog-service
+directly, not the gateway), `HOLD_TTL` (`5m`), `MAX_SEATS_PER_HOLD` (`10`) and `CATALOG_CACHE_TTL` (`60s`).
 
 ## Authentication
 
@@ -101,9 +106,43 @@ catalog-service also reads `REDIS_HOST`/`REDIS_PORT` (default `localhost:6379`),
   the key. `GET /api/v1/movies/{id}/poster` redirects to a short-lived download URL.
 - Reads are cached in Redis as JSON, and admin writes evict the affected entries.
 
+## Booking
+
+Every booking endpoint needs an access token.
+
+- `GET /api/v1/shows/{showId}/seats`: every seat of the show with its state (`AVAILABLE`, `HELD`, `BOOKED`) in
+  layout order; `heldUntil` for held seats.
+- `POST /api/v1/shows/{showId}/holds` `{"seatIds": ["A1", "A2"]}`: holds up to 10 seats for 5 minutes, all or
+  none. `409 seats-unavailable` lists the seats that are taken. One active hold per user per show
+  (`409 active-hold-exists` returns its `holdId`).
+- `GET` / `DELETE /api/v1/shows/{showId}/holds/{holdId}`: your hold / release it (idempotent). Someone else's hold
+  gives 403.
+- Holds that run out are released by a sweeper every 10 s.
+- Metrics: `seatlock_seat_holds_active`, `seatlock_hold_requests_total{outcome}`,
+  `seatlock_holds_closed_total{reason}`, `seatlock_hold_redis_fallbacks_total`.
+
 ## How double-booking is prevented
 
-*TODO: two-layer locking (Redis `SET NX EX` + JPA optimistic locking), the 100-thread concurrency test.*
+Two independent guards; either one alone stops a second holder.
+
+1. **Redis lock per seat:** `SET seat:{showId}:{seatId} <holdId> NX EX 300`. One Lua script locks all seats of a
+   request or none, so 99 of 100 people clicking the same seat are turned away in Redis without touching the
+   database. Locks are released only by a Lua compare-and-delete (`if GET == holdId then DEL`), so a late release
+   can never free a lock that now belongs to another hold. The show id sits in literal braces (a Redis Cluster hash
+   tag), so all of a show's keys live in one slot.
+2. **PostgreSQL conditional update:** `UPDATE show_seats SET status = 'HELD', … , version = version + 1 WHERE
+   … AND status = 'AVAILABLE'` in the same transaction as the new `seat_holds` row. Row locks serialise racing
+   transactions; if fewer seats were updated than requested, everything rolls back. This is the source of truth, so
+   it stays correct if Redis loses a key or is down (holds then fall back to this guard alone). Hold state changes
+   (release, expiry, checkout) use JPA `@Version` so racing replicas cannot both win.
+
+Redis is never called inside a database transaction, and if the database refuses after Redis said yes, the Redis
+locks are given back. Expiry order is safe both ways: a seat whose lock has gone but whose DB hold hasn't expired
+yet is refused by the DB, and a seat whose DB hold has expired but whose lock is still there is refused by Redis.
+
+`HoldConcurrencyIT` fires 100 parallel requests at one seat and asserts exactly one 201, 99 × 409 ProblemDetail,
+and that PostgreSQL and Redis agree on the winner afterwards. It also covers overlapping multi-seat holds (A1+A2 vs
+A2+A3) and a lost Redis key. Design notes and failure modes: [docs/interview-notes.md](docs/interview-notes.md#p3--booking-core).
 
 ## CI/CD
 
