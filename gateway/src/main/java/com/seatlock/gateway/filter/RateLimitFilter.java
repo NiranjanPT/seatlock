@@ -28,8 +28,8 @@ import reactor.core.publisher.Mono;
 @Component
 public class RateLimitFilter implements GlobalFilter, Ordered {
 
-    /** After JWT validation (the user id is known), before routing. */
-    public static final int ORDER = -100;
+    /** After JWT validation (the user id is known), before routing. See {@link FilterOrders}. */
+    public static final int ORDER = FilterOrders.RATE_LIMIT;
 
     private final RateLimiters rateLimiters;
     private final ClientAddressResolver addresses;

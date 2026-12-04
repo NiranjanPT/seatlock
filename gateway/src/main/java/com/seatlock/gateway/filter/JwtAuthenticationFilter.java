@@ -36,15 +36,15 @@ import reactor.core.publisher.Mono;
  * {@code X-User-*}), the header is still forwarded and the service decides. Browsing must not break because a stale
  * token is still in the browser.
  *
- * <p>Runs after route matching (it is a GlobalFilter) and before the rate limiter, which uses the verified user id as
+ * <p>Runs after route matching (it is a GlobalFilter) and the metrics filter, and before the rate limiter, which uses the verified user id as
  * its key. Hence floods of invalid tokens on protected routes are answered with 401 before rate limiting: HMAC
  * verification is cheap, and volumetric attacks belong to a WAF / ingress limit in front.
  */
 @Component
 public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
 
-    /** Order among the gateway's global filters: after the body size check, before the rate limiter. */
-    public static final int ORDER = -200;
+    /** After the body size check, before the rate limiter. See {@link FilterOrders}. */
+    public static final int ORDER = FilterOrders.JWT;
 
     /** Exchange attribute holding the verified {@link AccessTokenClaims}, if any. */
     public static final String CLAIMS_ATTRIBUTE = JwtAuthenticationFilter.class.getName() + ".claims";

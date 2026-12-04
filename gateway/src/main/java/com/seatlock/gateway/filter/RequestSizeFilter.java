@@ -29,8 +29,10 @@ import reactor.core.publisher.Mono;
 @Component
 public class RequestSizeFilter implements GlobalFilter, Ordered {
 
-    /** First of the gateway's global filters: refuse before verifying tokens or touching Redis. */
-    public static final int ORDER = -300;
+    /**
+     * First of SeatLock's global filters: refuse before verifying tokens or touching Redis. See {@link FilterOrders}.
+     */
+    public static final int ORDER = FilterOrders.REQUEST_SIZE;
 
     private final long maxBytes;
 

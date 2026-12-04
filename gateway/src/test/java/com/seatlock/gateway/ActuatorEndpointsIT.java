@@ -1,7 +1,10 @@
 package com.seatlock.gateway;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.seatlock.gateway.support.AbstractGatewayIT;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 
 /**
  * The operational endpoints that Kubernetes and Prometheus depend on, and nothing more: the gateway's own actuator
@@ -25,9 +28,35 @@ class ActuatorEndpointsIT extends AbstractGatewayIT {
 
         client.get().uri("/actuator/prometheus").exchange()
                 .expectStatus().isOk()
-                .expectBody(String.class).value(body -> org.assertj.core.api.Assertions.assertThat(body)
+                .expectBody(String.class).value(body -> assertThat(body)
                         .contains("application=\"gateway\"")
                         .containsPattern("spring_cloud_gateway_requests_seconds_count\\{.*routeId=\"catalog\""));
+    }
+
+    /**
+     * Regression (found in the P6 smoke test): refusals made by the gateway itself must be counted too, otherwise
+     * brute force (401/429) and oversized bodies (413) never show up in Prometheus and cannot be alerted on.
+     */
+    @Test
+    void gatewayRefusalsAreCountedPerRoute() {
+        client.get().uri("/api/v1/bookings/me").exchange().expectStatus().isUnauthorized();
+        for (int i = 0; i < 4; i++) {
+            client.post().uri("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange();
+        }
+        client.post().uri("/api/v1/auth/register").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(new byte[1024 * 1024 + 1]).exchange().expectStatus().isEqualTo(413);
+
+        client.get().uri("/actuator/prometheus").exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class).value(body -> assertThat(body)
+                        .containsPattern(series("booking", "401"))
+                        .containsPattern(series("auth", "429"))
+                        .containsPattern(series("auth", "413")));
+    }
+
+    private static String series(String routeId, String status) {
+        return "spring_cloud_gateway_requests_seconds_count\\{(?=[^}]*httpStatusCode=\"" + status + "\")"
+                + "(?=[^}]*routeId=\"" + routeId + "\")[^}]*} [1-9]";
     }
 
     @Test
