@@ -81,7 +81,14 @@ catalog-service also reads `REDIS_HOST`/`REDIS_PORT` (default `localhost:6379`),
 `CATALOG_TIME_ZONE` (`Asia/Kolkata`).
 
 booking-service also reads `REDIS_HOST`/`REDIS_PORT`, `CATALOG_URL` (default `http://localhost:8082`, catalog-service
-directly, not the gateway), `HOLD_TTL` (`5m`), `MAX_SEATS_PER_HOLD` (`10`) and `CATALOG_CACHE_TTL` (`60s`).
+directly, not the gateway), `HOLD_TTL` (`5m`), `MAX_SEATS_PER_HOLD` (`10`), `CATALOG_CACHE_TTL` (`60s`),
+`KAFKA_BOOTSTRAP_SERVERS` (`localhost:9092`), `CANCEL_CUTOFF` (`2h`), `PAYMENT_SIMULATION_ENABLED` (`true`),
+`PAYMENT_MOCK_LATENCY` (`300ms`), `OUTBOX_RELAY_INTERVAL` (`500ms`), `KAFKA_TOPIC_REPLICAS` (`1`) and
+`ANALYTICS_ZONE` (`Asia/Kolkata`).
+
+notification-service (`./mvnw -pl notification-service spring-boot:run`) reads `KAFKA_BOOTSTRAP_SERVERS`,
+`REDIS_HOST`/`REDIS_PORT`, `MAIL_HOST`/`MAIL_PORT` (default `localhost:1025`, Mailpit; the inbox is at
+http://localhost:8025), `MAIL_FROM` and `MAIL_DISPLAY_ZONE` (`Asia/Kolkata`).
 
 ## Authentication
 
@@ -120,6 +127,40 @@ Every booking endpoint needs an access token.
 - Holds that run out are released by a sweeper every 10 s.
 - Metrics: `seatlock_seat_holds_active`, `seatlock_hold_requests_total{outcome}`,
   `seatlock_holds_closed_total{reason}`, `seatlock_hold_redis_fallbacks_total`.
+
+## Checkout and notifications
+
+- `POST /api/v1/bookings` `{"holdId": "…", "simulate": "SUCCESS" | "FAILURE"}` with an **`Idempotency-Key`** header
+  (a fresh UUID per checkout attempt) pays for a hold and books its seats.
+  - `201` gives the booking with its `ticketCode` (for the QR code).
+  - Failures are problems with `bookingId`: `402 payment-declined`, `502 payment-error`, `409 hold-lost` (the hold
+    ended during payment; refunded) or `409 checkout-abandoned`. In every failure the seats are released.
+  - Retrying with the same key returns the first response again (`Idempotent-Replayed: true`) and never charges
+    twice. The same key with a different body gives 422.
+  - `simulate` drives the mock payment provider. It is ignored when `PAYMENT_SIMULATION_ENABLED=false`.
+- `GET /api/v1/bookings/me?page=&size=` lists your bookings, newest first. `GET /api/v1/bookings/{id}` returns one
+  booking to its owner or an ADMIN. `POST /api/v1/bookings/{id}/cancel` works until 2 h before the show; the seats go
+  back on sale and the amount is refunded.
+- **Admin analytics** (`/api/v1/analytics/…`, ADMIN): `revenue/daily?from=&to=`, `revenue/movies?from=&to=`,
+  `occupancy?showId=`.
+- **How it works:**
+  - Checkout is an **orchestrated saga** of local transactions: begin → charge (outside any transaction) → confirm or
+    compensate.
+  - JPA `@Version` decides races with the hold sweeper and the recovery job.
+  - Events are written to a **transactional outbox** in the same transaction as the state change. A relay
+    (`SELECT … FOR UPDATE SKIP LOCKED`, safe on every replica) publishes them to Kafka: `booking.confirmed`,
+    `booking.cancelled`, `booking.failed`, keyed by booking id, at least once.
+- **notification-service** consumes those topics and sends HTML emails (Thymeleaf) via SMTP.
+  - It deduplicates by `eventId` in Redis.
+  - Failures are retried with exponential backoff (3 attempts), then go to `<topic>.DLT`; poison and invalid
+    messages go there at once.
+  - See emails in Mailpit (http://localhost:8025) and topics in Kafka UI (http://localhost:8086).
+- **Metrics:**
+  - `seatlock_bookings_total{status}`, `seatlock_refunds_pending`
+  - `seatlock_outbox_pending`, `seatlock_outbox_publish_failures_total`
+  - `seatlock_emails_sent_total{type}`, `seatlock_emails_failed_total{type}`,
+    `seatlock_notifications_dead_lettered_total{topic}`
+- Design notes and failure modes: [docs/interview-notes.md](docs/interview-notes.md#p5--checkout-saga--events).
 
 ## How double-booking is prevented
 

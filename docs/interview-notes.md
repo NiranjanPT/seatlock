@@ -657,3 +657,264 @@ reach clients: one path, so there are no duplicates and no "did I already send t
   - On reconnect, re-fetch.
 - **Expired holds show as HELD until the sweep;** the EXPIRED update arrives up to 10 s late. Lazily computing
   AVAILABLE on read (P3 follow-up) would fix the seat map but not the push.
+
+## P5 – Checkout saga & events
+
+### Why, for interviews
+
+**The flow, in one picture**
+```
+POST /api/v1/bookings  {holdId, simulate}   Idempotency-Key: <uuid>
+  1. key seen before? ─────────────────────────────► return the stored response (no work, no charge)
+  2. begin       ┌ TX: hold ACTIVE + owner + not expired; booking PENDING_PAYMENT; key IN_PROGRESS ┐ commit
+  3. charge      PaymentGateway.charge(bookingId)        ← NO transaction open (slow, remote)
+  4a. confirm    ┌ TX: hold CONVERTED (@Version); seats HELD→BOOKED (WHERE hold_id AND HELD);       ┐
+                 │     booking CONFIRMED + ticket code; outbox "booking.confirmed"; key → 201 body  │ commit
+                 └ after commit: Redis compare-and-delete, BOOKED seat update, metric               ┘
+  4b. compensate ┌ TX: booking FAILED (+ refund PENDING if money may be taken); hold RELEASED,      ┐
+                 │     seats freed; outbox "booking.failed"; key → 402/409/502 body                 │ commit
+                 └ after commit: refund (idempotent), Redis cleanup, RELEASED seat update           ┘
+OutboxRelay (every 500 ms, every replica): SELECT … FOR UPDATE SKIP LOCKED → Kafka (acks=all) → sent_at
+notification-service: @KafkaListener → validate → Redis SET NX (dedup) → Thymeleaf → SMTP (Mailpit)
+                       errors: retry with backoff ×3 → <topic>.DLT ; poison / invalid → DLT at once
+```
+
+**Saga vs two-phase commit (2PC)**
+- **The problem:** checkout touches our database *and* a payment provider. No single transaction spans both.
+- **2PC (XA)** would need the provider to be an XA participant, which no payment API is. It holds locks across the
+  network while a coordinator waits, and a coordinator crash leaves participants "in doubt" with locks held. It
+  couples availability: everyone must be up at once.
+- **Saga:** a sequence of local transactions, each committed on its own, plus a **compensating action** for each
+  step that can be undone. Consistency is eventual: for a few hundred ms a booking is PENDING_PAYMENT, and that
+  state is visible and modelled.
+- **Orchestrated, not choreographed:** one class (`CheckoutService`) owns the order of steps and what to do on each
+  failure, so the whole flow reads top to bottom in one file. Choreography (services reacting to each other's
+  events) suits long flows across teams, but it is harder to follow and test. With one service and one external
+  call, orchestration is the clear choice.
+- **Compensations here:**
+  - Payment declined → release the seats.
+  - Payment approved but the hold was lost → release (already done by the winner) **and refund**.
+  - Unknown payment outcome → release and refund. The refund is a no-op if nothing was charged.
+- **The payment call is outside every DB transaction:** a slow provider must not hold a connection and row locks.
+  This is exactly why the saga has a PENDING_PAYMENT state.
+
+**Idempotency, three layers**
+1. **`Idempotency-Key` per user** (`idempotency_keys`):
+   - The key is recorded in the same transaction that creates the booking. The final status and body are stored in
+     the same transaction that finishes it.
+   - A replay returns that response **byte for byte** (`Idempotent-Replayed: true`), even if the booking changed
+     later.
+   - The same key with a different body → 422. The same key still running → 409 `checkout-in-progress`.
+   - Keys are kept 24 h.
+2. **`bookings.hold_id` UNIQUE:** one booking per hold, even with two different keys.
+3. **The provider is idempotent per booking id:** a retried charge returns the first answer, and a retried refund
+   does nothing.
+
+**Races, and why exactly one side wins**
+- **Checkout vs the sweeper or a release on the same hold:** all of them load the hold and change it through the
+  entity. Hibernate's `UPDATE seat_holds … WHERE version = ?` matches for one of them only; the loser gets
+  `OptimisticLockingFailureException`.
+  - If confirm loses, the saga compensates with a refund (409 `hold-lost`).
+  - If the sweeper loses, it skips the hold.
+  - Tested by `CheckoutRaceIT`, both deterministically and with 10 latch-started confirm/expire pairs, which give
+    5 confirmed and 5 expired, never both.
+- **Confirm vs recovery on the same booking:** every booking transition (confirm, fail, cancel, mark refunded) goes
+  through `Booking` + `saveAndFlush`. There are no bulk `UPDATE bookings SET status`. The loser re-reads and accepts
+  the winner's outcome.
+- **The subtle one (found while writing `CheckoutRecoveryIT`):**
+  1. Recovery abandons a checkout whose charge is still in flight.
+  2. Its refund reaches the provider before the charge exists (a no-op), and the booking is marked REFUNDED.
+  3. Then the charge completes.
+  4. Fix: the saga thread holds the approved charge and cannot confirm, so it re-asserts the obligation
+     (`Booking.oweRefund()` → PENDING) and refunds again. That is idempotent, so a double refund is impossible and
+     a missed one is too.
+- **A seat taken over after the hold expired:** `bookSeats` updates fewer rows than seats → the confirm
+  transaction rolls back → compensate + refund.
+
+**Transactional outbox**
+- **The dual-write problem:** "update the DB, then send to Kafka" loses the event if the process dies in between.
+  "Send, then update" announces things that may roll back.
+- **Outbox:** the event is a row in `outbox_events`, written in the **same local transaction** as the state change.
+  Either both commit or neither does.
+- **Relay:** a scheduled job publishes the unsent rows and marks them sent.
+  - It uses `SELECT … FOR UPDATE SKIP LOCKED`, so relays on several replicas take disjoint batches with no leader
+    election and no ShedLock.
+  - It waits for the broker's ack (`acks=all`, idempotent producer) before marking a row sent.
+  - The first failure stops the batch, so later rows keep their order; `attempts` and `last_error` are recorded.
+- **Delivery is at-least-once.** If the relay dies after the ack but before the commit, the event is sent again.
+  That is why consumers deduplicate by `eventId`.
+- **Polling vs CDC (Debezium):**
+  - Polling is simple: no extra infrastructure, and it works on any SQL database. It costs a few hundred ms of
+    latency and a cheap indexed query (`ix_outbox_unsent` is a partial index, so it stays tiny).
+  - CDC tails the WAL instead, with lower latency and no polling, but it needs Kafka Connect.
+  - The upgrade path is clean because the table stays the same.
+- **Key = bookingId:** all events of one booking go to the same partition number, and the topics are
+  per type. Notification is order-insensitive anyway (see the failure table).
+
+**At-least-once + idempotent consumer (notification-service)**
+- notification-service has no database, so handled events live in Redis:
+  - `SET notification:event:{eventId} PROCESSING NX EX 60` claims the event.
+  - Then the email is sent.
+  - Then `SET … SENT EX 7d`.
+  - If the send fails, the claim is deleted again with a compare-and-delete (only if still PROCESSING), so the retry
+    can claim it.
+- **Delivery is at-least-once by design, so a rare duplicate email is accepted.** If the consumer crashes after
+  SMTP accepted the email but before `SENT` is written, the redelivery sends it again. The opposite order (mark,
+  then send) would *lose* the email in that crash, and losing a ticket confirmation is worse than sending it twice.
+- **A crashed claim must not dead-letter a valid email:**
+  - The redelivered event finds PROCESSING → `EventInProgressException`.
+  - The error handler gives that exception its own backoff (`setBackOffFunction`: 20 s × 4 = 80 s, longer than the
+    60 s claim TTL), so the claim expires and the email goes out.
+  - Every other failure uses exponential backoff with 3 attempts.
+
+**Dead-letter topics**
+- **`ErrorHandlingDeserializer`** wraps the JSON deserializer. A record that isn't a valid `BookingEvent` doesn't
+  blow up inside the Kafka client (which would retry it forever and block the partition). It reaches the error
+  handler as a `DeserializationException`, which is not retryable, and goes **straight to `<topic>.DLT`** with the
+  original bytes.
+- **Invalid but parseable events** (missing ticket code, wrong topic for the type) throw `InvalidEventException`,
+  registered as not retryable → DLT at once.
+- **Everything else** (SMTP down, Redis down) is retried with exponential backoff, 3 attempts in total, then
+  `DeadLetterPublishingRecoverer` sends it to `<topic>.DLT`, **same partition**. DLTs are declared with the same
+  partition count for this reason.
+- **Headers** carry the exception class, its cause, the message, and the original topic, partition and offset.
+- **Replay** once the cause is fixed, e.g. move DLT records back to the main topic. Deduplication makes replays
+  safe.
+- **Retries are blocking** (the partition waits). That keeps ordering and is fine at this volume. Non-blocking retry
+  topics (`@RetryableTopic`) are the next step if one slow record must not delay the others.
+
+**Failure modes**
+
+| What fails | What happens | Who fixes it |
+|---|---|---|
+| Payment declined | 402; booking FAILED; seats released immediately; `booking.failed` email | Saga (compensate) |
+| Payment provider times out | 502; FAILED; refund owed and attempted (a no-op if nothing was taken) | Saga + refund retry |
+| Hold expires or is released during payment | `@Version` picks one winner. If checkout lost: 409 `hold-lost`, refund | Saga |
+| booking-service crashes during payment | Booking stuck in PENDING_PAYMENT; after 2 min: FAILED ABANDONED, seats freed, refund | `CheckoutRecovery` (any replica) |
+| Crash after confirm commit, before the response | Client retries with the same key → stored 201 | Idempotency key |
+| Client double-clicks "Pay" | Same key: the second gets 409 `checkout-in-progress`, then the replay. A new key for the same hold: 409 | Key PK + unique `hold_id` |
+| Refund call fails | `refund_status` stays PENDING (recorded atomically); retried every 30 s; `seatlock_refunds_pending` gauge | `CheckoutRecovery` |
+| Kafka down | Checkout unaffected; events pile up in the outbox (`seatlock_outbox_pending`); published when Kafka returns | `OutboxRelay` |
+| Relay crashes after the Kafka ack, before marking sent | Event published twice | Consumer dedup by `eventId` |
+| Two relays (replicas) at once | SKIP LOCKED gives each row to one relay; no duplicates in normal operation | DB row locks |
+| Relay slow while waiting for acks | Locks only its batch of outbox rows; bookings, holds and seats are never locked by it | Design |
+| Ordering across topics | Confirmed and cancelled are separate topics, and concurrent relays don't guarantee strict per-booking order between them. In practice they are minutes apart; each email stands on its own, so notification is order-insensitive | Design |
+| SMTP down | 3 attempts with backoff → DLT (`seatlock_notifications_dead_lettered_total`); claim released, so a replay works | Error handler, ops replay |
+| Poison or invalid message | DLT at once, no retries; the partition keeps flowing | `ErrorHandlingDeserializer`, not-retryable exceptions |
+| Duplicate delivery | Redis says SENT → skipped (`seatlock_notifications_duplicates_total`) | `EventDeduplicator` |
+| notification crashes mid-send | Claim expires (60 s); the redelivery waits it out (20 s × 4), then sends. A duplicate is possible if SMTP had already accepted it | At-least-once by design |
+| Redis down (notification) | Claims fail → retried → DLT; replay later | Error handler |
+| Personal data in logs | Never: `BookingEvent.toString()` redacts email and name; logs use booking/event ids; SMTP errors are wrapped without their message. `NotificationIT` asserts the address is not in the captured output | Code + test |
+
+**Tests**
+- **`CheckoutApiIT`:**
+  - Success, with seats BOOKED, hold CONVERTED, Redis keys gone, a BOOKED STOMP update, the outbox payload, and
+    payment called once with no transaction open.
+  - Decline and payment-error compensation.
+  - Byte-identical replays, even after the booking changed.
+  - 422 for a reused key; keys scoped per user; missing or malformed key → 400.
+  - A concurrent request while paying → 409, then the replay.
+  - Owner/admin reads; paging; the correlation id stored in the outbox.
+- **`CheckoutRaceIT`** (2 s holds):
+  - The sweeper wins during payment → refund.
+  - A release during payment.
+  - An expired hold is refused.
+  - 10 confirm/expire pairs fired together.
+- **`CheckoutRecoveryIT`:**
+  - Recovery wins during payment, and the charge is still refunded.
+  - Recovery leaves confirmed bookings alone.
+  - Only stale checkouts are picked.
+  - A failed refund stays PENDING until the retry.
+- **`CancelBookingIT`:** owner cancel (seats, refund, RELEASED, event); idempotent; concurrent; not the owner; failed
+  booking; cutoff.
+- **`AnalyticsIT`:** admin only; confirmed-only revenue; days with zeros; occupancy %; bad periods.
+- **`OutboxRelayIT`** (real Kafka): key, headers and payload on the topic; three relays in parallel publish 30 events
+  exactly once; 3 partitions.
+- **`NotificationIT`** (Kafka + Redis + Mailpit):
+  - All listeners in the `notification-service` group.
+  - Ticket email contents.
+  - A duplicate → one email.
+  - Cancelled and failed templates.
+  - Poison → DLT with the original bytes.
+  - Invalid → DLT, no retries.
+  - A transient SMTP failure → retried, one email.
+  - A dead SMTP server → 3 attempts → DLT.
+  - A crashed consumer's claim → the email is still sent.
+  - The address never appears in the logs.
+- **Unit tests:**
+  - `CheckoutServiceTest`: orchestration rules.
+  - `OutboxRelayTest`: a failure stops the batch.
+  - `MockPaymentGatewayTest`, `BookingTest` (transitions), `TicketCodesTest`.
+  - `BookingEventValidatorTest`, `EventDeduplicatorTest`, `BackOffSelectionTest`.
+
+**Likely questions, short answers**
+- *"Why a saga and not one transaction?"*
+  - The payment provider can't join our DB transaction.
+  - Holding locks across a remote call kills throughput.
+  - So: local transactions plus compensation, with PENDING_PAYMENT as the visible in-between state.
+- *"Orchestration or choreography?"* Orchestration: one place owns the flow and the failure handling, which makes it
+  easy to read and test. Choreography is for loosely coupled flows across many services.
+- *"What if the service crashes after charging the card?"* The booking stays PENDING_PAYMENT. The recovery job
+  fails it after 2 minutes and refunds it. Refunds are recorded atomically and retried until confirmed.
+- *"How do you stop double charges?"*
+  - The Idempotency-Key replays the stored response.
+  - The unique `hold_id` allows one booking per hold.
+  - The provider is idempotent per booking id.
+- *"Why an outbox? Why not send to Kafka after commit?"* A crash between commit and send loses the event forever.
+  With the outbox, the event is part of the same commit.
+- *"Exactly-once?"*
+  - Not end to end: there is no transaction spanning Postgres, Kafka and SMTP.
+  - At-least-once delivery plus idempotent consumers gives effectively-once processing.
+  - The one accepted exception is a rare duplicate email after a crash.
+- *"How does SKIP LOCKED help?"* Several relays query the same table. Each locks its rows and skips rows others have
+  locked, so they share the work without a leader or a distributed lock.
+- *"What goes to the DLT, and when?"*
+  - Undeserialisable or invalid events go at once (retrying can't help).
+  - Transient failures go after 3 attempts with exponential backoff.
+  - Both are counted, alerted on, and can be replayed.
+- *"How do you keep event order?"* Key = bookingId (same partition) and the relay sends in order, stopping at the
+  first failure. Across topics there is no global order, and consumers don't need one.
+- *"How do you keep PII out of logs?"*
+  - Events redact `toString()`.
+  - Logs carry only ids.
+  - SMTP errors are wrapped without their message.
+  - A test asserts it.
+
+### Deviations from plan
+- **Failure reason `HOLD_LOST`** (409 `hold-lost`) rather than `HOLD_EXPIRED`: the hold can also end by the user's
+  release during payment. `hold-expired` remains the 409 for checking out a hold whose time is already up.
+- **Payment error → 502 `payment-error`**, declined → 402 `payment-declined`, stalled → 409 `checkout-abandoned`.
+  All failure responses carry `bookingId` and `failureReason`.
+- **`Booking.oweRefund()` + `RefundService.refundApprovedCharge`:** not in the plan. Added after
+  `CheckoutRecoveryIT` exposed the "recovery refunded before the charge existed" race.
+- **The simulation-disabled case is a unit test** (`MockPaymentGatewayTest`), not a separate Spring context, to
+  avoid starting a fourth set of containers.
+- **`ANALYTICS_ZONE` defaults to `Asia/Kolkata`** (not UTC): prices are INR and catalog already uses that zone, so
+  "per day" means the theatres' day.
+- **No `spring-boot-starter-validation` in booking events:** `BookingEventValidator` is hand-written, because the
+  record lives in framework-free `common`. Notification uses validation only for its `@ConfigurationProperties`.
+- **Mailpit, not GreenMail,** for the notification ITs: the same image as compose, asserted through its HTTP API.
+
+### Gotcha: `@KafkaListener(id = …)` silently sets the consumer group
+- **The symptom:** the smoke test's dead letter carried `kafka_dlt-original-consumer-group: booking-confirmed`, not
+  `notification-service`.
+- **The cause:** a listener's `id` doubles as its group id unless `idIsGroup = false`. So the three listeners formed
+  three groups and the configured `spring.kafka.consumer.group-id` was ignored. Everything still worked, which is
+  why the ITs didn't notice.
+- **The fix:** `idIsGroup = false`. An IT now asserts every container's group, and the DLT header.
+- **Lesson:** smoke-test against the real infrastructure and *read the metadata*, not just the happy path.
+
+### Follow-ups
+- **P6 (gateway):**
+  - Route `/api/v1/bookings/**` and `/api/v1/analytics/**` to booking.
+  - Pass `Idempotency-Key` through, and allow it (plus `X-Correlation-Id`) in CORS; expose `Idempotent-Replayed` and
+    `Location`.
+  - Stricter rate limit on `POST /api/v1/bookings`.
+- **P7:**
+  - Correlation id in every service's log pattern, and in the gateway.
+  - A Redis circuit breaker (holds, notification dedup).
+  - Logging redaction as a general policy (structured logs).
+- **Operations:** alert on `seatlock_outbox_pending` growing, `seatlock_refunds_pending` > 0 for minutes, and any
+  `seatlock_notifications_dead_lettered_total` increase. Add a small DLT-replay runbook or CLI.
+- **Scale:** CDC (Debezium) instead of polling; non-blocking retry topics; analytics from a pre-aggregated table or
+  a separate store fed by the same events.
