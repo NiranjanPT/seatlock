@@ -67,9 +67,14 @@ public final class StompTestClient implements AutoCloseable {
     /** Connects and waits for CONNECTED. */
     public Connection connect(int port, String token) {
         Recorder recorder = new Recorder();
-        StompSession session = connectAsync(port, token, recorder).orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS)
-                .join();
-        return new Connection(session, recorder);
+        try {
+            StompSession session = connectAsync(port, token, recorder)
+                    .orTimeout(TIMEOUT.toSeconds(), TimeUnit.SECONDS).join();
+            return new Connection(session, recorder);
+        } catch (RuntimeException e) {
+            throw new AssertionError("STOMP connect to port " + port + " failed; ERROR frames: "
+                    + recorder.errorFrames + ", transport errors: " + recorder.transportErrors, e);
+        }
     }
 
     @Override
