@@ -3,12 +3,18 @@ package com.seatlock.catalog;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.seatlock.catalog.api.dto.MovieResponse;
+import com.seatlock.catalog.api.dto.MovieSummaryResponse;
+import com.seatlock.catalog.api.dto.PageResponse;
+import com.seatlock.catalog.api.dto.ScreenRequest;
 import com.seatlock.catalog.api.dto.ShowRequest;
 import com.seatlock.catalog.api.dto.ShowResponse;
+import com.seatlock.catalog.api.dto.TheatreRequest;
+import com.seatlock.common.catalog.ShowSeatingInfo;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -104,6 +110,80 @@ class CachingIT extends AbstractIntegrationTest {
         assertThat(redis.hasKey("catalog::show-seating:v2::" + show.id())).isFalse();
         client.get().uri("/api/v1/shows/{id}", show.id()).exchange()
                 .expectBody().jsonPath("$.startTime").isEqualTo(localTime(2, 15).toString());
+    }
+
+    // ---------------------------------------------------------------- renames reach booking's seating info
+
+    private ShowSeatingInfo seating(UUID showId) {
+        return client.get().uri("/internal/v1/shows/{id}", showId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(userToken()))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(ShowSeatingInfo.class).returnResult().getResponseBody();
+    }
+
+    private long moviesShowingIn(String city) {
+        return client.get().uri("/api/v1/movies?city={c}", city).exchange()
+                .expectStatus().isOk()
+                .expectBody(new ParameterizedTypeReference<PageResponse<MovieSummaryResponse>>() { })
+                .returnResult().getResponseBody().totalElements();
+    }
+
+    @Test
+    void editingATheatreRefreshesSeatingInfoAndCitySearches() {
+        String oldCity = "City" + unique();
+        String newCity = "City" + unique();
+        Venue venue = createVenue(oldCity);
+        ShowResponse show = createShow(createMovie().id(), venue.screen().id(), localTime(2, 10));
+        assertThat(seating(show.id()).theatreName()).isEqualTo(venue.theatre().name()); // cached
+        assertThat(moviesShowingIn(oldCity)).isEqualTo(1);                            // cached
+        assertThat(moviesShowingIn(newCity)).isZero();                                // cached
+
+        client.put().uri("/api/v1/theatres/{id}", venue.theatre().id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new TheatreRequest("Renamed theatre", newCity, "2 New Street"))
+                .exchange()
+                .expectStatus().isOk();
+
+        ShowSeatingInfo after = seating(show.id());
+        assertThat(after.theatreName()).isEqualTo("Renamed theatre");
+        assertThat(after.city()).isEqualTo(newCity);
+        assertThat(moviesShowingIn(oldCity)).isZero();
+        assertThat(moviesShowingIn(newCity)).isEqualTo(1);
+    }
+
+    @Test
+    void renamingAScreenRefreshesSeatingInfo() {
+        Venue venue = createVenue("City" + unique());
+        ShowResponse show = createShow(createMovie().id(), venue.screen().id(), localTime(2, 10));
+        assertThat(seating(show.id()).screenName()).isEqualTo(venue.screen().name()); // cached
+
+        client.put().uri("/api/v1/theatres/{t}/screens/{s}", venue.theatre().id(), venue.screen().id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new ScreenRequest("Renamed " + unique()))
+                .exchange()
+                .expectStatus().isOk();
+
+        assertThat(seating(show.id()).screenName()).startsWith("Renamed ");
+    }
+
+    @Test
+    void updatingAMovieRefreshesSeatingInfo() {
+        Venue venue = createVenue("City" + unique());
+        MovieResponse movie = createMovie();
+        ShowResponse show = createShow(movie.id(), venue.screen().id(), localTime(2, 10));
+        assertThat(seating(show.id()).movieTitle()).isEqualTo(movie.title()); // cached
+
+        client.put().uri("/api/v1/movies/{id}", movie.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(movieRequest("Retitled " + unique(), "English", List.of("Drama")))
+                .exchange()
+                .expectStatus().isOk();
+
+        assertThat(seating(show.id()).movieTitle()).startsWith("Retitled ");
     }
 
     @Test

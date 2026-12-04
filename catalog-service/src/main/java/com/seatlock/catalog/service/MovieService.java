@@ -80,11 +80,14 @@ public class MovieService {
         return mapper.toResponse(movies.save(movie));
     }
 
-    /** Changes the movie's details, its search entries, and the movie summary embedded in show details. */
+    /**
+     * Changes the movie's details, its search entries, the movie summary embedded in show details, and the title
+     * booking-service copies from the seating info into every new booking.
+     */
     @Transactional
     @Caching(evict = {
             @CacheEvict(cacheNames = CacheNames.MOVIE, key = "#id"),
-            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW}, allEntries = true)})
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW, CacheNames.SHOW_SEATING}, allEntries = true)})
     public MovieResponse update(UUID id, MovieRequest request) {
         Movie movie = find(id);
         // A show's end time is start + duration, stored so the database can refuse overlapping shows on a screen

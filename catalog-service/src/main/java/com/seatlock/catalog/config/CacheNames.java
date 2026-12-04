@@ -10,6 +10,23 @@ package com.seatlock.catalog.config;
  * "flush Redis on deploy" step to forget.
  *
  * <p>Bump the version when a field of the cached type (or a type inside it) is added, removed, renamed or changes type.
+ *
+ * <p><b>Which admin write evicts what</b> (keep in step with the {@code @CacheEvict}s; a missing one serves stale
+ * data for a whole TTL, and booking copies {@link #SHOW_SEATING}'s names into bookings for good):
+ * <pre>
+ * write                    | MOVIES | MOVIE | MOVIE_SHOWS | SHOW | SHOW_SEATING
+ * -------------------------+--------+-------+-------------+------+-------------
+ * movie create             |   all  |       |             |      |
+ * movie update             |   all  |  id   |  (1)        |  all |  all
+ * movie delete             |   all  |  id   |             |      |
+ * poster confirm           |   all  |  id   |             |  all |
+ * theatre update           |   all  |       |    all      |  all |  all
+ * screen rename            |        |       |    all      |  all |  all
+ * show create              |   all  |       |    all      |      |
+ * show update / delete     |   all  |       |    all      |  id  |  id
+ * </pre>
+ * (1) Showtimes hold no movie fields; the only one that could change them, the duration, is locked once shows exist.
+ * Theatre/screen create and layout changes evict nothing: no cached response contains them until a show exists.
  */
 public final class CacheNames {
 

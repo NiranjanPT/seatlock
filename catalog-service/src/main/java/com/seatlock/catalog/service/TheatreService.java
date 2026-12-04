@@ -28,9 +28,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Theatres, their screens and the screens' seat layouts. Only renames can make cached reads stale: theatre and screen
- * names are embedded in show details and showtimes. Creating, deleting and re-laying-out need no eviction, because
- * deletes and layout changes are refused while shows exist, and only shows put theatres into cached responses.
+ * Theatres, their screens and the screens' seat layouts. Only edits of existing theatres and screens can make cached
+ * reads stale: their names (and the theatre's city) are embedded in show details, showtimes and booking's seating
+ * info, and the city decides which movies a {@code ?city=} search finds. Creating, deleting and re-laying-out need no
+ * eviction, because deletes and layout changes are refused while shows exist, and only shows put theatres into cached
+ * responses.
  */
 @Service
 @Transactional(readOnly = true)
@@ -74,7 +76,8 @@ public class TheatreService {
     }
 
     @Transactional
-    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS}, allEntries = true)
+    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS, CacheNames.SHOW_SEATING, CacheNames.MOVIES},
+            allEntries = true)
     public TheatreResponse update(UUID id, TheatreRequest request) {
         Theatre theatre = findTheatre(id);
         theatre.update(request.name().trim(), request.city().trim(), request.address().trim());
@@ -102,7 +105,7 @@ public class TheatreService {
     }
 
     @Transactional
-    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS}, allEntries = true)
+    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS, CacheNames.SHOW_SEATING}, allEntries = true)
     public ScreenResponse renameScreen(UUID theatreId, UUID screenId, ScreenRequest request) {
         Screen screen = findScreen(theatreId, screenId);
         String name = request.name().trim();
