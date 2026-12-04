@@ -1,0 +1,27 @@
+# notification-service: local defaults. Any value can be overridden with an environment variable through Spring's
+# relaxed binding, e.g. SERVER_PORT=9999 overrides server.port. No secrets live in this file.
+server:
+  port: 8084
+  # On SIGTERM (e.g. a Kubernetes rolling update), stop accepting new requests and let in-flight ones finish.
+  shutdown: graceful
+
+spring:
+  application:
+    name: notification-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      # /actuator/health/liveness and /actuator/health/readiness for Kubernetes probes
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      # Every metric carries application="notification-service", so one Grafana dashboard can filter by service
+      application: ${spring.application.name}

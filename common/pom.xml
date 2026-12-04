@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  common: code shared by every service (DTOs, Kafka event records, error model, JWT utils, constants).
+  Deliberately framework-neutral: NO Spring Web/WebFlux dependency, because the gateway is reactive (WebFlux)
+  while the services are servlet-based (Spring MVC). Anything here must work in both.
+  It is a plain library jar, so the spring-boot-maven-plugin (executable jar) is not applied.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.seatlock</groupId>
+        <artifactId>seatlock-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>common</artifactId>
+    <name>SeatLock :: Common</name>
+
+    <dependencies>
+        <!-- Test-only: plain JUnit + AssertJ (versions managed by Spring Boot), no Spring needed -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>
