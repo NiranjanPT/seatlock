@@ -414,3 +414,246 @@ seats (A1+A2) is all-or-nothing: you never get half your seats.
 - **The seat map shows an expired hold as HELD until the next sweep (≤ 10 s).** It could be computed as AVAILABLE
   on read instead.
 - **Catalog's show delete/reschedule still doesn't check holds or bookings** (P2 open item).
+
+## P4 – Live seat updates
+
+### Why, for interviews
+
+**The flow, in one picture**
+```
+REST hold / release / sweeper expiry
+  └─ DB transaction: change seats, publishEvent(SeatStatusChanged)        (nothing is sent yet)
+       └─ COMMIT
+            └─ SeatEventPublisher  @TransactionalEventListener(AFTER_COMMIT)
+                 └─ PUBLISH seat-events <json>              (Redis pub/sub)
+                      ├─ replica 1: SeatEventBroadcaster → simple broker → its WebSocket clients
+                      └─ replica 2: SeatEventBroadcaster → simple broker → its WebSocket clients
+```
+Every replica, including the one that made the change, gets the update from Redis. That is the only way updates
+reach clients: one path, so there are no duplicates and no "did I already send this locally?" bookkeeping.
+
+**Why STOMP over a native WebSocket**
+- Updates only go server → client. Server-Sent Events would have worked too.
+- STOMP gives us topics: one socket can watch several shows, each a `SUBSCRIBE` to
+  `/topic/shows/{id}/seats`. It also gives heart-beats, ERROR frames, and a solid browser client
+  (`@stomp/stompjs`). Spring supports it natively (`@EnableWebSocketMessageBroker`).
+- **No SockJS:** every browser we target speaks WebSocket. SockJS only adds HTTP long-polling fallbacks that we would
+  have to secure, test and route through the gateway.
+- **Simple in-memory broker** per replica rather than a full broker relay (RabbitMQ/ActiveMQ with the STOMP plugin).
+  Redis is already here, so there is no new service to run.
+
+**Authentication: the token goes in the STOMP CONNECT frame**
+- Browsers cannot set an `Authorization` header on the WebSocket upgrade request. So the HTTP handshake `/ws` is
+  `permitAll`, and `StompAuthChannelInterceptor` checks `Authorization: Bearer …` in the CONNECT frame, using the
+  **same `JwtService` from common** as the REST filter (decision 6).
+- A bad or missing token → our exception → `StompErrorHandler` sends `ERROR message:Unauthorized`, and Spring closes
+  the socket. Token details are only logged at DEBUG, never sent to the client.
+- On success, `accessor.setUser(...)` makes the user the session principal; Spring remembers it for every later
+  frame of that session.
+- **Why not `?token=` in the URL?** URLs end up in access logs, proxy logs and browser history. A CONNECT header
+  doesn't.
+- **Token expiry:** a WebSocket can outlive the 15-minute access token. We store `exp` in the session. A new
+  SUBSCRIBE after `exp` is refused, so the client reconnects with a fresh token. Already-subscribed streams continue;
+  they carry no personal data, so that is acceptable.
+
+**Why there is no CSRF / cross-site WebSocket hijacking problem**
+- CSWSH works when a malicious page opens a socket and the browser *automatically* attaches the victim's cookies to
+  the handshake.
+- We use no cookies: the credential is a bearer token that the frontend's JavaScript explicitly puts into the CONNECT
+  frame. A foreign page doesn't have it.
+- On top of that, the **Origin allow-list** (`WS_ALLOWED_ORIGINS`) refuses the handshake with 403 for any other
+  site. That is tested.
+- So Spring Security's CSRF-token-on-CONNECT (`@EnableWebSocketSecurity`) isn't needed.
+
+**Authorisation: what a connected client may do**
+- **SUBSCRIBE** only to `^/topic/shows/<lower-case uuid>/seats$`, and nothing else: not `/topic/**` and not
+  `/user/...`.
+- **SEND is always refused.** We have no client→server messages, and the simple broker would otherwise relay a
+  client's SEND to `/topic/shows/x/seats` to every subscriber. Anyone could then broadcast fake "BOOKED" updates. A
+  test proves a spoofed SEND never reaches another subscriber.
+- UNSUBSCRIBE and DISCONNECT are allowed; every other command (BEGIN, ACK, …) is refused.
+- Any signed-in user may watch any show: updates contain **no PII**, only seat ids and a holdId. The holdId lets the
+  browser recognise its own hold; it grants nothing, because reading or releasing a hold needs the owner's JWT.
+
+**Why AFTER_COMMIT**
+- The domain event is published *inside* the transaction, and the listener runs only after the **commit**.
+- If we broadcast before committing, a hold that then rolls back (the DB refuses a seat, a constraint fails) would
+  already show as HELD in every browser. A test covers this: a lost Redis lock lets Bob's hold reach the DB, the DB
+  refuses with 409, and no message arrives.
+- The other edge: the process dies right after the commit, before PUBLISH. One live update is lost. That is
+  acceptable for a UI hint, because clients load the real seat map when they open or reconnect.
+- P5's Kafka events (emails, money) use a transactional outbox because losing those is *not* acceptable. Same
+  problem, different answer depending on what a lost message costs.
+- `@TransactionalEventListener` ignores events published outside a transaction (default `fallbackExecution =
+  false`). We always publish inside one, so nothing is silently dropped.
+
+**A failed Redis publish never fails the request**
+- When the listener runs, the hold is already committed, so the user must get their 201.
+- Spring *propagates* exceptions from after-commit callbacks to the caller. So the publisher catches everything,
+  logs a WARN and increments `seatlock_seat_events_publish_failures_total`.
+- Smoke test with `docker pause` on Redis: the hold succeeded (201) and the failure counter went to 1. It took 4.0 s:
+  2 s Redis lock timeout + 2 s publish timeout. A circuit breaker (P7) would skip Redis quickly during an outage.
+
+**Ordering**
+- **Publish synchronously on the committing thread:** one request's events go out in commit order. An async executor
+  would be faster for the caller but could reorder HELD and RELEASED.
+- **Redis** delivers messages from one connection in order.
+- **The listener container uses a `SyncTaskExecutor`.** Its default executor starts a thread per message, which can
+  reorder two quick updates. The broadcaster does no I/O (it only queues for the STOMP clients), so it doesn't hold
+  up the Redis client thread.
+- **`setPreservePublishOrder(true)`:** the outbound thread pool keeps per-session order.
+- There is **no global order across replicas**, and none is needed: each update carries `occurredAt` and `eventId`, so
+  the client can drop duplicates and stale updates.
+
+**Only the seats that really changed**
+- `releaseSeats` is now `UPDATE … WHERE hold_id = ? AND status = 'HELD' RETURNING seat_id`: one atomic statement
+  that also tells us *which* seats it freed.
+- Takeover case: Alice's hold expired but wasn't swept, Bob took A1, then the sweep expires Alice's hold. The
+  EXPIRED update must name only **A2**; announcing A1 as free would be wrong, since it's Bob's.
+- A separate SELECT before the update could race with a concurrent takeover. RETURNING can't.
+- It's a native `@Query` returning `List<String>` **without `@Modifying`** (that would expect a row count), and
+  `@Transactional(MANDATORY)`: it only ever joins the hold's status-change transaction.
+
+**Why Redis pub/sub for the fan-out (and not …)**
+- **Sticky sessions:** they don't help. A hold made through replica 1 still has to reach browsers on replica 2.
+- **STOMP broker relay (RabbitMQ):** that would be the next step at large scale, because the broker then also holds
+  the subscriptions and sessions. Today it would be one more stateful service to run.
+- **Kafka / Redis Streams:** durable and replayable, but live updates don't need replay. A client that missed
+  something reloads the seat map. Pub/sub's "deliver to whoever listens right now, store nothing" fits exactly.
+- **Trade-off:** while Redis is down there are no live updates at all, even on the replica that made the change.
+  Bookings still work. When the socket reconnects, the client re-fetches the seat map.
+
+**Protecting the server from clients**
+- **Transport limits** (`configureWebSocketTransport`):
+  - Inbound frames are capped at 8 KB: clients only send CONNECT and SUBSCRIBE.
+  - A send to one client may take at most 10 s, and at most 512 KB may be buffered for it.
+  - A slow consumer (bad network, a paused tab) is therefore **disconnected** instead of making the server buffer
+    updates for it without bound.
+- **Heart-beats** every 10 s both ways: dead connections (a laptop lid closed) are noticed, and idle sockets are not
+  cut by proxies.
+- The heart-beats run on Spring's `messageBrokerTaskScheduler`. Its presence would have made Boot skip its default
+  scheduler, and the hold **sweeper would silently have run on the broker's threads**. `SchedulingConfig` now gives
+  `@Scheduled` its own `taskScheduler`, and `SchedulingIT` asserts it.
+
+**Payload** `{eventId, showId, seatIds, status, holdId, heldUntil, occurredAt}`
+- `status` is what happened: HELD, RELEASED, EXPIRED or BOOKED. RELEASED and EXPIRED both mean AVAILABLE. Keeping
+  them apart lets the UI say "your hold expired".
+- `heldUntil` is set only for HELD (a countdown in the UI). `seatIds` are in layout order.
+- The internal event (`SeatStatusChanged`) and the wire DTO (`SeatUpdateMessage`) are separate. The event can gain
+  internal fields (e.g. a correlation id) without leaking them.
+- The broadcaster **re-serialises** what it reads from Redis, so whatever else someone publishes on the channel,
+  only the DTO's fields reach browsers. Malformed messages are dropped and counted.
+
+**Metrics**
+- `seatlock_websocket_sessions_active`:
+  - Authenticated sessions, **per replica**, so `sum()` them.
+  - Counted as a set of session ids, because Spring can publish a disconnect twice for one session.
+- `seatlock_seat_events_published_total{status}`
+- `seatlock_seat_events_publish_failures_total`: alert on this.
+- `seatlock_seat_events_broadcast_total`: about published × replicas.
+- `seatlock_seat_events_malformed_total`
+
+**Failure modes**
+
+| What happens | Result |
+|---|---|
+| Redis down | Holds still succeed (DB guard). No live updates anywhere; publish failures are counted. Each hold pays the timeouts (≈ 4 s) until P7's circuit breaker. Clients reload the seat map on reconnect. |
+| Crash after commit, before PUBLISH | One update lost; the seat map is right. |
+| Hold rolled back | Nothing published (AFTER_COMMIT). |
+| Client's token expires while connected | Existing subscriptions continue (no PII). New SUBSCRIBE frames are refused, so the client reconnects. |
+| Slow or stuck client | Disconnected by the send-time and buffer limits. |
+| Someone publishes garbage on `seat-events` | Dropped and counted; only known fields are ever forwarded. |
+| Client tries to SEND a fake update | ERROR frame, connection closed, nobody receives it. |
+
+**Tests**
+- `StompAuthChannelInterceptorTest` (22): every CONNECT, SUBSCRIBE and SEND rule, with hand-built frames.
+- `SeatEventPublisherTest`:
+  - The exact JSON fields, with no user id.
+  - A Redis failure is swallowed and counted.
+  - BOOKED, the P5 hook.
+- `SeatEventBroadcasterTest`: routing to the topic; extra fields are not forwarded; malformed messages dropped.
+- `WebSocketAuthIT` (real sockets):
+  - No, garbage, expired or forged token → ERROR.
+  - Heart-beat `10000,10000` in CONNECTED.
+  - Foreign Origin → 403.
+  - A forbidden SUBSCRIBE closes the session.
+  - A spoofed SEND reaches no one.
+  - The session gauge goes up and back down.
+- `SeatUpdatesIT`:
+  - HELD with exactly the public fields, then RELEASED.
+  - A second (idempotent) release is silent.
+  - Other shows hear nothing.
+  - A rolled-back hold is never announced.
+  - A message published straight on the Redis channel (another replica) is delivered.
+- `SeatUpdatesExpiryIT` (2 s TTL, shares `HoldExpiryIT`'s context): EXPIRED after the sweep; after a takeover, EXPIRED
+  names only the freed seat.
+- `ShowSeatRepositoryIT`: `RETURNING` reports exactly the freed seats; it needs the caller's transaction.
+- `TwoReplicasIT`:
+  - A second booking-service starts in the same JVM via `SpringApplicationBuilder`, on the same Postgres, Redis and
+    WireMock.
+  - A hold on replica 1 reaches subscribers on both replicas **exactly once**.
+  - A release on replica 2 reaches a subscriber on replica 1.
+- Waiting for a subscription: Spring's simple broker sends no RECEIPT for SUBSCRIBE. So the tests poll the broker's
+  `SubscriptionRegistry` until the subscription is registered, instead of sleeping.
+
+**Smoke test (real JARs, two booking replicas on 8083 and 18083)**
+- A Python STOMP client on replica B:
+  - No token → `ERROR message:Unauthorized`.
+  - Evil origin → 403.
+  - Valid token → CONNECTED with `heart-beat:10000,10000`.
+- A hold through replica A arrived on B as HELD. Release → RELEASED. A client SEND → ERROR.
+- Both replicas counted 2 broadcasts.
+- Redis paused → the hold was still 201.
+
+**Likely questions, short answers**
+- *"How does a user on pod B see a hold made on pod A?"*
+  - Pod A publishes to Redis after its commit.
+  - Every pod subscribes and pushes to its own sockets.
+  - No sticky sessions needed.
+- *"Why not publish inside the transaction?"* Clients would see changes that later roll back.
+- *"What if a message is lost?"*
+  - Updates are hints, and the seat map is the truth.
+  - Clients refetch on (re)connect and de-duplicate by `eventId`.
+- *"How do you authenticate a WebSocket?"*
+  - JWT in the STOMP CONNECT frame, checked by a `ChannelInterceptor` with the same `JwtService` as REST.
+  - Origin allow-list on the handshake.
+  - No cookies, so no CSWSH.
+- *"What stops a client from spoofing updates?"* The interceptor refuses every SEND and only allows SUBSCRIBE to the
+  seat topics.
+- *"How would you scale to 100k sockets?"*
+  - More replicas: the Redis fan-out already supports that.
+  - Then a broker relay (RabbitMQ) so sessions and subscriptions leave the JVM.
+  - Then sharded pub/sub (`SSUBSCRIBE`) or a channel per show, so each replica receives only the shows its clients
+    watch.
+
+### Deviations from plan
+- **Payload:** your fields (`eventId, showId, seatIds, status, holdId, occurredAt`) plus the playbook's `heldUntil`.
+  The field is named `status` (the event type) rather than `newStatus`.
+- **Replica tests:** both your direct publish on the Redis channel (`SeatUpdatesIT`) **and** the playbook's
+  two-application-context test (`TwoReplicasIT`).
+- **`releaseSeats` returns the freed seat ids** (`RETURNING`) instead of a count. The native query worked, so the
+  `SELECT … FOR UPDATE` fallback wasn't needed.
+- **Extras:**
+  - `SchedulingConfig` now gives the sweeper its own scheduler.
+  - A clean STOMP ERROR handler.
+  - A token-expiry check on SUBSCRIBE.
+  - The `malformed` and `broadcast` counters.
+
+### Follow-ups
+- **P5:** the checkout's convert transaction calls `events.publishEvent(SeatStatusChanged.booked(showId, seatIds,
+  holdId, now))`. That is the whole hook. Payment-failure compensation goes through `HoldCloser.release`, which
+  already announces RELEASED.
+- **P6:**
+  - The gateway routes `/ws` (a WebSocket upgrade) to booking.
+  - Its JWT filter lets the handshake through (booking checks CONNECT).
+  - Its CORS and `WS_ALLOWED_ORIGINS` must agree.
+  - It could rate-limit CONNECTs.
+- **P7:**
+  - A Redis circuit breaker for both locks and publishing.
+  - The correlation id in seat-event logs.
+- **Frontend:**
+  - Subscribe first, then `GET /seats`, then apply updates newer than the snapshot.
+  - Drop duplicate `eventId`s.
+  - On reconnect, re-fetch.
+- **Expired holds show as HELD until the sweep;** the EXPIRED update arrives up to 10 s late. Lazily computing
+  AVAILABLE on read (P3 follow-up) would fix the seat map but not the push.

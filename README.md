@@ -144,6 +144,23 @@ yet is refused by the DB, and a seat whose DB hold has expired but whose lock is
 and that PostgreSQL and Redis agree on the winner afterwards. It also covers overlapping multi-seat holds (A1+A2 vs
 A2+A3) and a lost Redis key. Design notes and failure modes: [docs/interview-notes.md](docs/interview-notes.md#p3--booking-core).
 
+## Live seat updates
+
+Clients see seats change in real time over STOMP on a plain WebSocket (no SockJS) at `ws://<booking>/ws`.
+
+- **Connect:** send `Authorization: Bearer <access token>` as a header of the STOMP `CONNECT` frame. No token or a
+  bad token gets an `ERROR` frame and the socket is closed. Browser origins are checked against
+  `WS_ALLOWED_ORIGINS` (default `http://localhost:5173`).
+- **Subscribe** to `/topic/shows/{showId}/seats`; no other destination is allowed, and clients cannot `SEND`.
+- **Messages:** `{eventId, showId, seatIds, status, holdId, heldUntil, occurredAt}` with `status` one of `HELD`,
+  `RELEASED`, `EXPIRED` (both mean available again) or `BOOKED`. No user data.
+- Updates are published **after the database commit** to the Redis channel `seat-events`. Every booking replica
+  subscribes and forwards to its own clients, so it doesn't matter which replica a browser is connected to.
+- Heart-beats every 10 s both ways. Metrics: `seatlock_websocket_sessions_active`,
+  `seatlock_seat_events_published_total{status}`, `seatlock_seat_events_publish_failures_total`.
+
+Design notes: [docs/interview-notes.md](docs/interview-notes.md#p4--live-seat-updates).
+
 ## CI/CD
 
 *TODO: Jenkins pipeline → SonarQube → OWASP → Nexus → Trivy → ECR → GitOps (ArgoCD).*
