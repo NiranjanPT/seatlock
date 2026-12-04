@@ -7,6 +7,7 @@ import com.seatlock.booking.repository.SeatHoldRepository;
 import com.seatlock.booking.repository.ShowSeatRepository;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -117,7 +118,8 @@ public class HoldCloser {
             return;
         }
         List<String> inLayoutOrder = hold.getSeatIds().stream().filter(freed::contains).toList();
-        Instant now = clock.instant();
+        // Microseconds, like the timestamps PostgreSQL stores and the HELD update carries
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         events.publishEvent(outcome == HoldStatus.EXPIRED
                 ? SeatStatusChanged.expired(hold, inLayoutOrder, now)
                 : SeatStatusChanged.released(hold, inLayoutOrder, now));
