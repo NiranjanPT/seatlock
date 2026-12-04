@@ -7,12 +7,17 @@ import com.seatlock.auth.api.dto.LogoutRequest;
 import com.seatlock.auth.api.dto.RefreshRequest;
 import com.seatlock.auth.api.dto.RegisterRequest;
 import com.seatlock.auth.api.dto.TokenResponse;
+import com.seatlock.auth.config.JwtProperties;
 import com.seatlock.common.security.Role;
 import com.seatlock.common.security.jwt.AccessTokenClaims;
 import com.seatlock.common.security.jwt.JwtService;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -23,12 +28,19 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /** The register → login → me → refresh → logout flow over real HTTP against a real PostgreSQL. */
 class AuthFlowIT extends AbstractIntegrationTest {
 
     @Autowired
     private JwtService jwtService;
+
+    @Autowired
+    private JwtProperties jwtProperties;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Nested
     class Register {
@@ -51,6 +63,21 @@ class AuthFlowIT extends AbstractIntegrationTest {
                     .jsonPath("$.createdAt").isNotEmpty()
                     .jsonPath("$.password").doesNotExist()
                     .jsonPath("$.passwordHash").doesNotExist();
+        }
+
+        /** No mass assignment: the request DTO has no role, so a "role" in the JSON is ignored. */
+        @Test
+        void aRoleInTheRequestBodyIsIgnored() {
+            String email = uniqueEmail();
+
+            client.post().uri("/api/v1/auth/register")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of("name", "Sneaky", "email", email, "password", PASSWORD, "role", "ADMIN"))
+                    .exchange()
+                    .expectStatus().isCreated()
+                    .expectBody().jsonPath("$.role").isEqualTo("USER");
+
+            assertThat(jwtService.parseAccessToken(login(email, PASSWORD).accessToken()).role()).isEqualTo(Role.USER);
         }
 
         @Test
@@ -192,6 +219,20 @@ class AuthFlowIT extends AbstractIntegrationTest {
         }
 
         @Test
+        void withAnExpiredTokenReturns401() {
+            // Issued 16 minutes ago with the real secret: correctly signed, but its 15 minutes are over
+            JwtService issuedEarlier = new JwtService(jwtProperties.secret(), jwtProperties.issuer(),
+                    jwtProperties.accessTokenTtl(), Clock.fixed(Instant.now().minusSeconds(16 * 60), ZoneOffset.UTC));
+            String expired = issuedEarlier.createAccessToken(UUID.randomUUID(), "x@example.com", "X", Role.USER);
+
+            client.get().uri("/api/v1/users/me")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + expired)
+                    .exchange()
+                    .expectStatus().isUnauthorized()
+                    .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:unauthorized");
+        }
+
+        @Test
         void xUserHeadersAreNotTrustedOnTheirOwn() {
             client.get().uri("/api/v1/users/me")
                     .header("X-User-Id", "0193a5c0-0000-7000-8000-000000000001")
@@ -227,6 +268,22 @@ class AuthFlowIT extends AbstractIntegrationTest {
             expectRefreshRejected(first.refreshToken());
             // ...and the legitimate newer token is revoked too, so the stolen chain is dead
             expectRefreshRejected(second.refreshToken());
+        }
+
+        @Test
+        void expiredTokenReturns401Problem() {
+            String email = uniqueEmail();
+            TokenResponse tokens = registerAndLogin(email);
+            jdbc.update("""
+                    update refresh_tokens set expires_at = now() - interval '1 minute'
+                    where user_id = (select id from users where email = ?)""", email);
+
+            client.post().uri("/api/v1/auth/refresh")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new RefreshRequest(tokens.refreshToken()))
+                    .exchange()
+                    .expectStatus().isUnauthorized()
+                    .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:invalid-refresh-token");
         }
 
         @Test
