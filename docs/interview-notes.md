@@ -1437,3 +1437,116 @@ client ─X-Correlation-Id?─► gateway: keep if [A-Za-z0-9._-]{1,100}, else U
 - catalog's Redis timeout is still 2 s; 500 ms (as in the gateway) would cut those first reads to about 1 s.
 - P15: one alert rule `resilience4j_circuitbreaker_state{name="redis",state="open"} == 1` for > 1 min, by
   `application`.
+
+## P0–P2 audit – hardening the first three steps
+
+Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0-P2.md).
+
+### Why, for interviews
+
+**How the audit was done**
+- P0–P2 were built before plan reviews existed, and later phases set stricter patterns. So the first three steps
+  were reviewed **against the code**, not their handoff docs. The yardstick was a fixed list: security (JWT,
+  refresh tokens, passwords, enumeration, mass assignment, admin seed), catalog rules, the later phases' patterns,
+  and tests/build.
+- The output was a findings report by severity (file:line, evidence, fix, effort, tests), plus a list of things
+  that were **good and must not change**. Nothing was edited before the plan was approved.
+- Fixes then went in as one small commit each, in severity order, with a full `./mvnw verify` before every commit.
+  Each was checked manually through the gateway afterwards (15 checks), and the test data was cleaned up.
+- Result: no critical issue, because the security core held up. The real bugs were **domain invariants and side
+  effects**, the kind that tests of single endpoints do not catch.
+
+**H1/H2: domain invariants that leaked through a second write path**
+- The "no overlapping shows on a screen" rule had three layers: service check, screen row lock, and a PostgreSQL
+  `EXCLUDE USING gist` constraint. It still broke, because `end_time` is *derived* (start + movie duration) and
+  stored. Editing the **movie** changed the input of the rule without touching any show.
+  - Lesson: an invariant is only as strong as every path that can change its inputs.
+  - Fix: the duration is locked once shows exist (409 `duration-locked`), the same idea as "layout locked once shows
+    exist".
+- A show's movie and screen could be changed after booking had seats, holds and bookings keyed to that screen's seat
+  ids. Now only the start time and prices may change (`show-locked`), and a started show is history
+  (`show-started`).
+- **What was deliberately not done:** refusing edits of shows that have bookings. catalog would have to ask booking,
+  but booking already calls catalog, so that is a dependency cycle. The proper design is a **show-cancellation saga
+  over Kafka**: catalog publishes `show.cancelled`, booking cancels, refunds and emails. It is recorded as a stretch
+  item.
+
+**M1: a cache that leaks into permanent data**
+- booking copies names from catalog's cached seating info into every booking ("a ticket keeps what was sold").
+- Renames did not evict that cache. A stale-for-10-minutes cache therefore became **permanently wrong data** in
+  bookings and emails.
+- Fix: the missing evictions, plus a written write → cache table in `CacheNames` that has to be kept in step.
+
+**M3: side effect before commit**
+- S3 is not in the database transaction. Deleting the old poster *inside* the transaction meant a failed commit
+  (two admins, `@Version`) left the movie pointing at a deleted object.
+- Fix: register the delete as a `TransactionSynchronization.afterCommit`. A rollback deletes nothing.
+- It is the same rule as the transaction-aware cache evictions from P2 (`9ed0976`). **Any non-transactional side
+  effect (S3, Kafka, email, cache) happens after commit, or goes through an outbox.**
+
+**L1: testing the JWT attacks, not only the happy path**
+- HS256 was already pinned *before* the signature check. The missing piece was the proof: tests now cover:
+  - tokens signed with HS384/HS512 using the shared secret
+  - an `RS256` header over an HMAC signature: the classic algorithm confusion, where a library picks the verifier
+    from the attacker-controlled header
+  - `alg: none`
+  - each required claim missing
+  - a future `nbf` or `iat`
+- Error messages no longer quote token content. They end up in logs, and attacker-chosen text there can forge log
+  lines.
+
+**L2: revoke reasons make reuse detection trustworthy**
+- Before, any revoked refresh token that came back counted as theft, so a stale token after logout raised the alarm.
+- Now `revoked_reason` (`ROTATED`, `LOGOUT`, `REUSE`) is recorded. Only a *rotated* token coming back revokes the
+  family, logs the WARN and counts in `seatlock_auth_refresh_reuse_total`, so an alert on that metric means
+  something.
+- What it does not fix: two tabs refreshing with the same token at the same moment. That is solved in the client:
+  the P8 frontend refreshes single-flight, sharing one in-flight refresh across tabs with Web Locks or
+  BroadcastChannel.
+
+**Smaller fixes worth one sentence each**
+- **Infra:** compose ports bound to `127.0.0.1`. Docker's iptables rules bypass ufw, and Redis and Kafka have no
+  authentication.
+- **Auth: BCrypt outside the DB transaction:** a ~100 ms CPU step must not hold one of 10 pooled connections.
+- **Catalog: `lock_timeout` on every connection:** PostgreSQL has no `FOR UPDATE WAIT n`, so a stuck transaction
+  becomes a fast 409, not a hang.
+- **Catalog: title searches are not cached:** unbounded user input must not become keys in the `noeviction` Redis
+  that holds the seat locks.
+- **Auth: expired refresh tokens purged hourly:** a plain idempotent `DELETE`, safe on every replica.
+
+### Likely questions (short model answers)
+1. **"How would you review code you didn't design?"** Fix the yardstick first (decisions, later patterns, a security
+   checklist), read the code rather than the docs, and rank findings by impact with evidence. Write down what must
+   *not* change, then fix in small verified commits.
+2. **"You had a DB constraint against overlaps. How could overlaps still happen?"** The constraint checks stored
+   `end_time`, and that value was derived from another table's column. Changing the movie's duration bypassed every
+   layer. Lock the input or recompute the derived value; we locked it.
+3. **"Why not just call booking from catalog before deleting a show?"** booking already depends on catalog; the
+   reverse call makes a cycle, couples availability, and still races. An event-driven cancellation saga keeps the
+   dependency one-way and lets booking own refunds.
+4. **"Why would a token that was logged out not trigger reuse detection?"** Reuse detection exists to catch a copied
+   token. A logged-out token coming back is a stale client, and treating it as theft just produces false alarms.
+   The revoke reason separates the two.
+5. **"What did the audit find that wasn't in the code under review?"** Two flaky ITs that depended on test order or
+   ports. Logback is configured once per JVM, so a JSON-logging IT passed only when it ran first. A port freed by
+   `ServerSocket(0)` was later given to the gateway under test, which then proxied to itself.
+
+### Accepted trade-offs (said out loud, not changed)
+- `/register` answers 409 for a taken email, so registration reveals which emails exist. It is rate-limited; most
+  sites accept this.
+- No per-account lockout: rate limiting is by IP at the gateway.
+- The refresh token travels in the JSON body, not an httpOnly cookie (decided in P8).
+- `GET /theatres` is unpaginated, and title search has no trigram index: the data is small.
+
+### Gotchas
+- **`./mvnw verify clean` is not `clean verify`:** in a reactor, each module is cleaned right after it is verified,
+  so the next module compiles against a deleted `common/target/classes`.
+- **Strict Mockito stubs in `@BeforeEach`:** new guard tests that reject a request before the stubbed calls made
+  those stubs "unnecessary"; `lenient()` on the shared setup stubs fixed it.
+
+### Follow-ups
+- Stretch: show-cancellation saga (`show.cancelled`).
+- P8: single-flight token refresh across tabs.
+- P12: `correlationId` and typed problem types in every service's ProblemDetail (skipped here, D2); set
+  `S3_PUBLIC_ENDPOINT` for containerised catalog.
+- P16: bucket lifecycle rule for unconfirmed poster uploads.
