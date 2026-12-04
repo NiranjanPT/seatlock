@@ -1,0 +1,46 @@
+package com.seatlock.catalog.service;
+
+/**
+ * The request is valid but clashes with the current state of the catalog. The API answers 409 with a problem
+ * {@code type} of {@code urn:seatlock:problem:<reason slug>}, so a client can tell the cases apart.
+ */
+public class ConflictException extends RuntimeException {
+
+    public enum Reason {
+        /** Another show on the same screen overlaps in time. */
+        SHOW_OVERLAP("show-overlap", "Show times overlap"),
+        /** The screen already has shows, so its seats can no longer change. */
+        LAYOUT_LOCKED("layout-locked", "Seat layout is locked"),
+        /** Something still references the resource (e.g. a movie with shows). */
+        RESOURCE_IN_USE("resource-in-use", "Resource is in use"),
+        /** The theatre already has a screen with this name. */
+        DUPLICATE_SCREEN("duplicate-screen", "Screen name already exists");
+
+        private final String slug;
+        private final String title;
+
+        Reason(String slug, String title) {
+            this.slug = slug;
+            this.title = title;
+        }
+
+        public String slug() {
+            return slug;
+        }
+
+        public String title() {
+            return title;
+        }
+    }
+
+    private final Reason reason;
+
+    public ConflictException(Reason reason, String detail) {
+        super(detail);
+        this.reason = reason;
+    }
+
+    public Reason reason() {
+        return reason;
+    }
+}

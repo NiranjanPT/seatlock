@@ -1,0 +1,188 @@
+package com.seatlock.catalog.service;
+
+import com.seatlock.catalog.api.ShowMapper;
+import com.seatlock.catalog.api.TheatreMapper;
+import com.seatlock.catalog.api.dto.MovieShowtimesResponse;
+import com.seatlock.catalog.api.dto.ShowDetailsResponse;
+import com.seatlock.catalog.api.dto.ShowRequest;
+import com.seatlock.catalog.api.dto.ShowResponse;
+import com.seatlock.catalog.api.dto.ShowtimeResponse;
+import com.seatlock.catalog.domain.Movie;
+import com.seatlock.catalog.domain.Screen;
+import com.seatlock.catalog.domain.SeatLayout;
+import com.seatlock.catalog.domain.Show;
+import com.seatlock.catalog.domain.Theatre;
+import com.seatlock.catalog.repository.MovieRepository;
+import com.seatlock.catalog.repository.ScreenRepository;
+import com.seatlock.catalog.repository.SeatLayoutRepository;
+import com.seatlock.catalog.repository.ShowRepository;
+import com.seatlock.common.catalog.SeatCategory;
+import com.seatlock.common.catalog.ShowSeatingInfo;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Scheduling shows, and the read models built from them (showtimes, show details, booking's seating info). */
+@Service
+@Transactional(readOnly = true)
+public class ShowService {
+
+    /** Name of the EXCLUDE constraint in V3__create_shows.sql. */
+    static final String OVERLAP_CONSTRAINT = "ex_shows_screen_overlap";
+
+    /** Used as "exclude no show" in the overlap query; UUIDv7 ids are never all zeros. */
+    private static final UUID NO_SHOW = new UUID(0, 0);
+
+    private final ShowRepository shows;
+    private final MovieRepository movies;
+    private final ScreenRepository screens;
+    private final SeatLayoutRepository layouts;
+    private final ShowMapper mapper;
+    private final TheatreMapper theatreMapper;
+    private final CatalogTime time;
+
+    public ShowService(ShowRepository shows, MovieRepository movies, ScreenRepository screens,
+            SeatLayoutRepository layouts, ShowMapper mapper, TheatreMapper theatreMapper, CatalogTime time) {
+        this.shows = shows;
+        this.movies = movies;
+        this.screens = screens;
+        this.layouts = layouts;
+        this.mapper = mapper;
+        this.theatreMapper = theatreMapper;
+        this.time = time;
+    }
+
+    // ---------------------------------------------------------------- reads
+
+    public ShowDetailsResponse get(UUID id) {
+        Show show = findDetailed(id);
+        return mapper.toDetails(show, layoutOf(show));
+    }
+
+    /** booking-service's view of a show: seats and prices (internal endpoint, CLAUDE.md decision 4). */
+    public ShowSeatingInfo seatingInfo(UUID id) {
+        Show show = findDetailed(id);
+        return mapper.toSeatingInfo(show, layoutOf(show));
+    }
+
+    /**
+     * The movie's shows that have not started yet on {@code date} (default: today), optionally in one city,
+     * grouped by theatre.
+     */
+    public MovieShowtimesResponse showtimes(UUID movieId, String city, LocalDate date) {
+        if (!movies.existsById(movieId)) {
+            throw new ResourceNotFoundException("Movie", movieId);
+        }
+        LocalDate day = date != null ? date : time.today();
+        CatalogTime.Window window = time.upcomingOn(day);
+        List<Show> found = city == null
+                ? shows.findForMovie(movieId, window.from(), window.until())
+                : shows.findForMovieInCity(movieId, city, window.from(), window.until());
+
+        // The query is ordered by theatre, so a LinkedHashMap keeps that order while grouping
+        Map<Theatre, List<ShowtimeResponse>> byTheatre = new LinkedHashMap<>();
+        for (Show show : found) {
+            byTheatre.computeIfAbsent(show.getScreen().getTheatre(), t -> new ArrayList<>())
+                    .add(mapper.toShowtime(show));
+        }
+        List<MovieShowtimesResponse.TheatreShowtimes> groups = byTheatre.entrySet().stream()
+                .map(e -> new MovieShowtimesResponse.TheatreShowtimes(
+                        theatreMapper.toResponse(e.getKey()), e.getValue()))
+                .toList();
+        return new MovieShowtimesResponse(movieId, day, groups);
+    }
+
+    // ---------------------------------------------------------------- admin writes
+
+    @Transactional
+    public ShowResponse create(ShowRequest request) {
+        Show show = schedule(null, request);
+        return mapper.toResponse(show);
+    }
+
+    @Transactional
+    public ShowResponse update(UUID id, ShowRequest request) {
+        Show show = schedule(find(id), request);
+        return mapper.toResponse(show);
+    }
+
+    @Transactional
+    public void delete(UUID id) {
+        shows.delete(find(id));
+    }
+
+    /**
+     * Validates and saves a new ({@code existing == null}) or rescheduled show.
+     * <ol>
+     *   <li>The screen row is locked, so layout changes and other schedulings on this screen wait for us.</li>
+     *   <li>The screen must have a layout, and every category in it needs a price.</li>
+     *   <li>No other show on the screen may overlap; the DB exclusion constraint backs this check up.</li>
+     * </ol>
+     */
+    private Show schedule(Show existing, ShowRequest request) {
+        Movie movie = movies.findById(request.movieId())
+                .orElseThrow(() -> new ResourceNotFoundException("Movie", request.movieId()));
+        Screen screen = screens.findByIdForUpdate(request.screenId())
+                .orElseThrow(() -> new ResourceNotFoundException("Screen", request.screenId()));
+        SeatLayout layout = layouts.findByScreenId(screen.getId())
+                .orElseThrow(() -> new InvalidRequestException("screen-without-layout", "Screen has no seat layout",
+                        "Screen " + screen.getId() + " has no seat layout yet; create one before scheduling shows."));
+        requirePricesFor(layout, request.prices());
+
+        Show show = existing != null ? existing : new Show(movie, screen, request.startTime(), request.prices());
+        if (existing != null) {
+            existing.reschedule(movie, screen, request.startTime(), request.prices());
+        }
+        UUID excludeId = existing != null ? existing.getId() : NO_SHOW;
+        if (shows.existsOverlapping(screen.getId(), show.getStartTime(), show.getEndTime(), excludeId)) {
+            throw overlap(screen);
+        }
+        try {
+            return shows.saveAndFlush(show);
+        } catch (DataIntegrityViolationException e) {
+            if (Constraints.violated(e, OVERLAP_CONSTRAINT)) {
+                throw overlap(screen);
+            }
+            throw e;
+        }
+    }
+
+    private static void requirePricesFor(SeatLayout layout, Map<SeatCategory, ?> prices) {
+        Set<SeatCategory> missing = EnumSet.noneOf(SeatCategory.class);
+        missing.addAll(layout.categories());
+        missing.removeAll(prices.keySet());
+        if (!missing.isEmpty()) {
+            throw new InvalidRequestException("missing-prices", "Missing seat prices",
+                    "The screen has " + missing + " seats, but the show has no price for them.");
+        }
+    }
+
+    private static ConflictException overlap(Screen screen) {
+        return new ConflictException(ConflictException.Reason.SHOW_OVERLAP,
+                "Screen " + screen.getId() + " already has a show during that time.");
+    }
+
+    // ---------------------------------------------------------------- lookups
+
+    private Show find(UUID id) {
+        return shows.findById(id).orElseThrow(() -> new ResourceNotFoundException("Show", id));
+    }
+
+    private Show findDetailed(UUID id) {
+        return shows.findDetailedById(id).orElseThrow(() -> new ResourceNotFoundException("Show", id));
+    }
+
+    /** Every show has a layout: scheduling requires one, and a layout cannot change while its screen has shows. */
+    private SeatLayout layoutOf(Show show) {
+        return layouts.findByScreenId(show.getScreen().getId()).orElseThrow(() ->
+                new IllegalStateException("Show " + show.getId() + " has no seat layout"));
+    }
+}
