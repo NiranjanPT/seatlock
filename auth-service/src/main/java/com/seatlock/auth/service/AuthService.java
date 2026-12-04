@@ -8,9 +8,17 @@ import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-/** Registration and login. */
+/**
+ * Registration and login.
+ *
+ * <p><b>No {@code @Transactional} here, on purpose.</b> BCrypt is deliberately slow (~100 ms at cost 10). Inside a
+ * transaction, every register/login would hold one of Hikari's 10 pooled connections for that whole time without
+ * using it, so a burst of logins could starve every other request of connections. Instead each database step is
+ * its own short transaction: the repository calls ({@code existsByEmail}, {@code findByEmail},
+ * {@code saveAndFlush}) and {@link TokenService#issueFor}, and the hashing happens between them with no connection
+ * held. Nothing needs the steps to be atomic: the unique index on email still decides a registration race.
+ */
 @Service
 public class AuthService {
 
@@ -45,16 +53,15 @@ public class AuthService {
      *
      * @throws EmailAlreadyRegisteredException if the email is taken
      */
-    @Transactional
     public User register(String name, String email, String rawPassword) {
         String normalisedEmail = normaliseEmail(email);
         if (users.existsByEmail(normalisedEmail)) {
             throw new EmailAlreadyRegisteredException(normalisedEmail);
         }
+        String passwordHash = passwordEncoder.encode(rawPassword); // slow: no transaction, no connection held
         try {
-            // saveAndFlush runs the INSERT now, so a unique-index violation surfaces here and not at commit time
-            return users.saveAndFlush(
-                    new User(name.trim(), normalisedEmail, passwordEncoder.encode(rawPassword), Role.USER));
+            // saveAndFlush (its own transaction) runs the INSERT now, so a unique-index violation surfaces here
+            return users.saveAndFlush(new User(name.trim(), normalisedEmail, passwordHash, Role.USER));
         } catch (DataIntegrityViolationException e) {
             // Two registrations for the same email raced past existsByEmail; the unique index stopped the second
             throw new EmailAlreadyRegisteredException(normalisedEmail);
@@ -66,7 +73,6 @@ public class AuthService {
      *
      * @throws InvalidCredentialsException for an unknown email or a wrong password (deliberately indistinguishable)
      */
-    @Transactional
     public TokenPair login(String email, String rawPassword) {
         Optional<User> user = users.findByEmail(normaliseEmail(email));
         if (user.isEmpty()) {
