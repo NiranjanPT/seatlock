@@ -25,6 +25,7 @@ public class AuthService {
     private final UserRepository users;
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
+    private final AuthMetrics metrics;
 
     /**
      * A real BCrypt hash that matches no password anyone will type. Login checks against it when the email is
@@ -33,10 +34,12 @@ public class AuthService {
      */
     private final String dummyPasswordHash;
 
-    public AuthService(UserRepository users, PasswordEncoder passwordEncoder, TokenService tokenService) {
+    public AuthService(UserRepository users, PasswordEncoder passwordEncoder, TokenService tokenService,
+            AuthMetrics metrics) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
+        this.metrics = metrics;
         this.dummyPasswordHash = passwordEncoder.encode("dummy-password-used-only-for-timing");
     }
 
@@ -77,11 +80,15 @@ public class AuthService {
         Optional<User> user = users.findByEmail(normaliseEmail(email));
         if (user.isEmpty()) {
             passwordEncoder.matches(rawPassword, dummyPasswordHash); // equalise timing, result ignored
+            metrics.loginFailed();
             throw new InvalidCredentialsException();
         }
         if (!passwordEncoder.matches(rawPassword, user.get().getPasswordHash())) {
+            metrics.loginFailed();
             throw new InvalidCredentialsException();
         }
-        return tokenService.issueFor(user.get());
+        TokenPair tokens = tokenService.issueFor(user.get());
+        metrics.loginSucceeded();
+        return tokens;
     }
 }

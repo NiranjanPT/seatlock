@@ -37,13 +37,15 @@ public class TokenService {
     private final JwtService jwtService;
     private final Duration refreshTokenTtl;
     private final Clock clock;
+    private final AuthMetrics metrics;
 
-    public TokenService(
-            RefreshTokenRepository refreshTokens, JwtService jwtService, JwtProperties jwtProperties, Clock clock) {
+    public TokenService(RefreshTokenRepository refreshTokens, JwtService jwtService, JwtProperties jwtProperties,
+            Clock clock, AuthMetrics metrics) {
         this.refreshTokens = refreshTokens;
         this.jwtService = jwtService;
         this.refreshTokenTtl = jwtProperties.refreshTokenTtl();
         this.clock = clock;
+        this.metrics = metrics;
     }
 
     /** Issues the first token pair of a new login, starting a new token family. */
@@ -75,6 +77,7 @@ public class TokenService {
             int revoked = refreshTokens.revokeFamily(current.getFamilyId(), now, RevocationReason.REUSE);
             log.warn("Refresh token reuse detected for user {}: revoked {} token(s) of family {}",
                     current.getUser().getId(), revoked, current.getFamilyId());
+            metrics.refreshTokenReused();
             throw new InvalidRefreshTokenException("refresh token reused");
         }
         if (current.isExpiredAt(now)) {

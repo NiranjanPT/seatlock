@@ -1,0 +1,51 @@
+package com.seatlock.auth.service;
+
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.stereotype.Component;
+
+/**
+ * Security signals of auth-service, for dashboards and alerts (P15):
+ * <ul>
+ *   <li>{@code seatlock_auth_logins_total{outcome="success"|"failure"}}: a burst of failures is credential stuffing
+ *       or a broken client. No email in any tag: tags are low-cardinality labels, and personal data stays out of
+ *       metrics just as it stays out of logs.</li>
+ *   <li>{@code seatlock_auth_refresh_reuse_total}: rotated refresh tokens presented again, each one revoking a whole
+ *       session. Should stay at 0; any increase means a stolen token or a client that refreshes twice at once.</li>
+ * </ul>
+ */
+@Component
+public class AuthMetrics {
+
+    private final Counter loginSuccess;
+    private final Counter loginFailure;
+    private final Counter refreshReuse;
+
+    public AuthMetrics(MeterRegistry registry) {
+        // Registered up front (at 0), so dashboards show 0 instead of "no data"
+        this.loginSuccess = logins(registry, "success");
+        this.loginFailure = logins(registry, "failure");
+        this.refreshReuse = Counter.builder("seatlock.auth.refresh.reuse")
+                .description("Rotated refresh tokens presented again (session revoked as possibly stolen)")
+                .register(registry);
+    }
+
+    public void loginSucceeded() {
+        loginSuccess.increment();
+    }
+
+    public void loginFailed() {
+        loginFailure.increment();
+    }
+
+    public void refreshTokenReused() {
+        refreshReuse.increment();
+    }
+
+    private static Counter logins(MeterRegistry registry, String outcome) {
+        return Counter.builder("seatlock.auth.logins")
+                .description("Login attempts by outcome")
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+}

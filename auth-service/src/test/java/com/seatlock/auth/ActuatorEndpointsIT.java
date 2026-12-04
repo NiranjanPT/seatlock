@@ -41,5 +41,8 @@ class ActuatorEndpointsIT extends AbstractIntegrationTest {
                 .expectBody(String.class).returnResult().getResponseBody();
 
         assertThat(body).contains("application=\"auth-service\"");
+        // Custom security metrics exist from startup (at 0), so dashboards and alerts never see "no data"
+        assertThat(body).contains("seatlock_auth_logins_total{").contains("outcome=\"success\"")
+                .contains("outcome=\"failure\"").contains("seatlock_auth_refresh_reuse_total{");
     }
 }

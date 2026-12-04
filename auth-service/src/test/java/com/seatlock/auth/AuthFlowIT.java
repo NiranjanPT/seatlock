@@ -11,6 +11,7 @@ import com.seatlock.auth.config.JwtProperties;
 import com.seatlock.common.security.Role;
 import com.seatlock.common.security.jwt.AccessTokenClaims;
 import com.seatlock.common.security.jwt.JwtService;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -41,6 +42,9 @@ class AuthFlowIT extends AbstractIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private MeterRegistry meters;
 
     @Nested
     class Register {
@@ -159,13 +163,19 @@ class AuthFlowIT extends AbstractIntegrationTest {
         void wrongPasswordAndUnknownEmailGiveTheSame401() {
             String email = uniqueEmail();
             register("Asha", email, PASSWORD);
+            double failuresBefore = loginFailures();
 
             String wrongPassword = loginFailureBody(email, "wrong-password");
             String unknownEmail = loginFailureBody(uniqueEmail(), PASSWORD);
+            assertThat(loginFailures() - failuresBefore).isEqualTo(2); // seatlock_auth_logins_total{outcome=failure}
 
             assertThat(wrongPassword).contains("urn:seatlock:problem:invalid-credentials");
             // Identical apart from nothing: the caller cannot tell which emails exist
             assertThat(unknownEmail).isEqualTo(wrongPassword);
+        }
+
+        private double loginFailures() {
+            return meters.get("seatlock.auth.logins").tag("outcome", "failure").counter().count();
         }
 
         private String loginFailureBody(String email, String password) {
