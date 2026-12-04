@@ -47,7 +47,7 @@ import tools.jackson.databind.json.JsonMapper;
 @EnableCaching
 public class CacheConfig implements CachingConfigurer {
 
-    /** Keys look like {@code catalog::movie::<uuid>}: the service prefix keeps them apart from booking's keys. */
+    /** Keys look like {@code catalog::movie:v1::<uuid>}: the service prefix keeps them apart from booking's keys. */
     static final String KEY_PREFIX = "catalog::";
 
     @Override

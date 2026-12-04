@@ -11,7 +11,7 @@ import java.util.UUID;
  * Redis keys for the parameterised caches, used from {@code @Cacheable(key = ...)}. Filters are normalised the same
  * way the queries treat them (case-insensitive city and language, canonical genre), so {@code ?city=Pune} and
  * {@code ?city=pune} share one entry. Values are URL-encoded, so keys contain no spaces and are easy to handle in
- * {@code redis-cli}, e.g. {@code catalog::movies::q=&city=navi+mumbai&genre=Action&language=&date=&page=0&size=20}.
+ * {@code redis-cli}, e.g. {@code catalog::movies:v1::q=&city=navi+mumbai&genre=Action&language=&date=&page=0&size=20}.
  */
 public final class CacheKeys {
 

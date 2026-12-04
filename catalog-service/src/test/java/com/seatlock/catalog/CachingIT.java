@@ -41,11 +41,11 @@ class CachingIT extends AbstractIntegrationTest {
         MovieResponse movie = createMovie();
         getMovieTitle(movie.id());
 
-        String json = redis.opsForValue().get("catalog::movie::" + movie.id());
+        String json = redis.opsForValue().get("catalog::movie:v1::" + movie.id());
 
         assertThat(json).startsWith("{").contains("\"title\":\"" + movie.title() + "\"");
         assertThat(json).doesNotContain("@class"); // no polymorphic type info, no Java class names
-        assertThat(redis.getExpire("catalog::movie::" + movie.id())).isPositive(); // has a TTL
+        assertThat(redis.getExpire("catalog::movie:v1::" + movie.id())).isPositive(); // has a TTL
     }
 
     @Test
@@ -78,7 +78,7 @@ class CachingIT extends AbstractIntegrationTest {
         client.get().uri("/api/v1/movies?city={c}", city).exchange()
                 .expectBody().jsonPath("$.content[0].id").isEqualTo(movie.id().toString());
         // The key is compact and space-free (CacheKeys), and an upper-case city hits the same entry
-        assertThat(redis.hasKey("catalog::movies::q=&city=" + city.toLowerCase()
+        assertThat(redis.hasKey("catalog::movies:v1::q=&city=" + city.toLowerCase()
                 + "&genre=&language=&date=&page=0&size=20")).isTrue();
     }
 
@@ -90,8 +90,8 @@ class CachingIT extends AbstractIntegrationTest {
         client.get().uri("/api/v1/shows/{id}", show.id()).exchange().expectStatus().isOk();
         client.get().uri("/internal/v1/shows/{id}", show.id())
                 .header(HttpHeaders.AUTHORIZATION, bearer(userToken())).exchange().expectStatus().isOk();
-        assertThat(redis.hasKey("catalog::show::" + show.id())).isTrue();
-        assertThat(redis.hasKey("catalog::show-seating::" + show.id())).isTrue();
+        assertThat(redis.hasKey("catalog::show:v1::" + show.id())).isTrue();
+        assertThat(redis.hasKey("catalog::show-seating:v2::" + show.id())).isTrue();
 
         client.put().uri("/api/v1/shows/{id}", show.id())
                 .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
@@ -100,8 +100,8 @@ class CachingIT extends AbstractIntegrationTest {
                 .exchange()
                 .expectStatus().isOk();
 
-        assertThat(redis.hasKey("catalog::show::" + show.id())).isFalse();
-        assertThat(redis.hasKey("catalog::show-seating::" + show.id())).isFalse();
+        assertThat(redis.hasKey("catalog::show:v1::" + show.id())).isFalse();
+        assertThat(redis.hasKey("catalog::show-seating:v2::" + show.id())).isFalse();
         client.get().uri("/api/v1/shows/{id}", show.id()).exchange()
                 .expectBody().jsonPath("$.startTime").isEqualTo(localTime(2, 15).toString());
     }
@@ -109,9 +109,28 @@ class CachingIT extends AbstractIntegrationTest {
     @Test
     void anUnreadableCacheEntryFallsBackToTheDatabase() {
         MovieResponse movie = createMovie();
-        redis.opsForValue().set("catalog::movie::" + movie.id(), "this is not JSON");
+        redis.opsForValue().set("catalog::movie:v1::" + movie.id(), "this is not JSON");
 
         // The deserialization error is logged by LoggingCacheErrorHandler and treated as a cache miss
         assertThat(getMovieTitle(movie.id())).isEqualTo(movie.title());
+    }
+
+    /**
+     * Decision 9: an entry from before the version bump (P5 deploy note: seating without names) sits under the old,
+     * unversioned key and is never read. The new version reads and writes only its own key.
+     */
+    @Test
+    void entriesOfAnOlderCacheVersionAreNeverRead() {
+        Venue venue = createVenue("City" + unique());
+        MovieResponse movie = createMovie();
+        ShowResponse show = createShow(movie.id(), venue.screen().id(), localTime(3, 10));
+        redis.opsForValue().set("catalog::show-seating::" + show.id(), "{\"showId\":\"" + show.id() + "\"}");
+
+        client.get().uri("/internal/v1/shows/{id}", show.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(userToken())).exchange()
+                .expectStatus().isOk()
+                .expectBody().jsonPath("$.movieTitle").isEqualTo(movie.title());
+
+        assertThat(redis.hasKey("catalog::show-seating:v2::" + show.id())).isTrue();
     }
 }
