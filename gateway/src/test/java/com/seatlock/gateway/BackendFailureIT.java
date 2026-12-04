@@ -9,8 +9,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.seatlock.gateway.support.TestTokens;
 import com.seatlock.gateway.support.TestcontainersConfiguration;
-import java.io.IOException;
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
@@ -40,13 +38,13 @@ class BackendFailureIT {
     private static final WireMockServer SLOW_BOOKING = new WireMockServer(options().dynamicPort());
 
     @DynamicPropertySource
-    static void backends(DynamicPropertyRegistry registry) throws IOException {
+    static void backends(DynamicPropertyRegistry registry) {
         SLOW_BOOKING.start();
         SLOW_BOOKING.stubFor(any(anyUrl()).willReturn(okJson("{}").withFixedDelay(3000)));
-        int closedPort;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            closedPort = socket.getLocalPort(); // nothing listens here once the socket is closed
-        }
+        // Port 1 is privileged (no unprivileged process can listen there), so a connection is always refused. A port
+        // freed by `new ServerSocket(0)` is not safe: this test's own gateway (RANDOM_PORT) could be given that same
+        // port, and then proxied every request to itself in a loop until the rate limiter answered 429.
+        int closedPort = 1;
         registry.add("seatlock.gateway.routes.catalog-service-url", () -> "http://localhost:" + closedPort);
         registry.add("seatlock.gateway.routes.booking-service-url", SLOW_BOOKING::baseUrl);
         registry.add("seatlock.gateway.routes.auth-service-url", () -> "http://localhost:" + closedPort);

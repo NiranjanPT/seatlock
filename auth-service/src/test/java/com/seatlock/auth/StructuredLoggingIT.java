@@ -6,9 +6,11 @@ import com.seatlock.auth.api.dto.RegisterRequest;
 import com.seatlock.common.web.CorrelationIds;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -31,6 +33,18 @@ class StructuredLoggingIT extends AbstractIntegrationTest {
             List.of("timestamp", "level", "service", "correlationId", "logger", "message", "exception");
 
     private final JsonMapper json = JsonMapper.builder().build();
+
+    /**
+     * Logback is configured once per JVM: while an earlier IT's (cached, still open) context has initialised it with
+     * the plain format, Spring Boot skips initialising it again for this context, and the JSON format would only apply
+     * when this class happened to run first. Resetting the logging system before this class's context starts makes
+     * the test independent of the order Failsafe runs the IT classes in. Later ITs then log JSON, which none of them
+     * checks.
+     */
+    @BeforeAll
+    static void resetLoggingSystem() {
+        LoggingSystem.get(StructuredLoggingIT.class.getClassLoader()).cleanUp();
+    }
 
     @Test
     void requestLogLinesAreJsonWithTheCorrelationIdAndNoPersonalData(CapturedOutput output) {
