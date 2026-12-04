@@ -6,7 +6,9 @@ import com.seatlock.booking.service.SeatLocks;
 import com.seatlock.common.security.Role;
 import com.seatlock.common.security.jwt.JwtService;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -15,6 +17,10 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
+import org.springframework.messaging.simp.broker.SimpleBrokerMessageHandler;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
@@ -48,6 +54,10 @@ public abstract class AbstractIntegrationTest {
     @Autowired
     protected JdbcClient jdbc;
 
+    /** The in-memory STOMP broker: tests ask it how many clients subscribe to a destination. */
+    @Autowired
+    protected SimpleBrokerMessageHandler stompBroker;
+
     protected RestTestClient client;
 
     @BeforeEach
@@ -79,6 +89,27 @@ public abstract class AbstractIntegrationTest {
         return postHold(userId, showId, seatIds)
                 .expectStatus().isCreated()
                 .expectBody(HoldResponse.class).returnResult().getResponseBody();
+    }
+
+    // ---------------------------------------------------------------- live updates (STOMP)
+
+    /** The topic a show's seat updates are broadcast to. */
+    protected static String seatTopic(UUID showId) {
+        return "/topic/shows/" + showId + "/seats";
+    }
+
+    /** Subscribes and waits until this application's broker has registered the subscription. */
+    protected BlockingQueue<Map<String, Object>> subscribe(StompTestClient.Connection connection, String destination) {
+        return connection.subscribe(destination, () -> subscriberCount(stompBroker, destination));
+    }
+
+    /** How many subscriptions {@code broker} has for {@code destination}, across all sessions. */
+    protected static int subscriberCount(SimpleBrokerMessageHandler broker, String destination) {
+        SimpMessageHeaderAccessor headers = SimpMessageHeaderAccessor.create(SimpMessageType.MESSAGE);
+        headers.setDestination(destination);
+        return broker.getSubscriptionRegistry()
+                .findSubscriptions(MessageBuilder.createMessage(new byte[0], headers.getMessageHeaders()))
+                .values().stream().mapToInt(List::size).sum();
     }
 
     // ---------------------------------------------------------------- reading the database directly

@@ -58,6 +58,13 @@
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
 
+        <!-- Live seat updates: STOMP over native WebSocket at /ws, simple in-memory broker per instance, fanned out
+             across replicas through Redis pub/sub (WebSocketConfig, SeatEventPublisher, SeatEventBroadcaster) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-websocket</artifactId>
+        </dependency>
+
         <!-- booking -> catalog over REST (CLAUDE.md decision 4), with a short local cache of each show's seats and prices -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

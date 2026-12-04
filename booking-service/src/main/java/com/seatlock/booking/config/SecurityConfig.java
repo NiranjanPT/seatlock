@@ -37,6 +37,9 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health/**", "/actuator/info", "/actuator/prometheus").permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers("/error").permitAll()
+                        // WebSocket upgrade: browsers cannot add an Authorization header to it, so the access token is
+                        // checked in the STOMP CONNECT frame instead (StompAuthChannelInterceptor)
+                        .requestMatchers("/ws").permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(new JwtAuthenticationFilter(jwtService), UsernamePasswordAuthenticationFilter.class)
                 // 401/403 raised inside the filter chain are rendered by GlobalExceptionHandler as ProblemDetail

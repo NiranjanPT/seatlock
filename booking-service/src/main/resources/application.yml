@@ -64,6 +64,13 @@ seatlock:
       # Holds expired per run; the rest are picked up by the next run
       batch-size: 100
 
+  websocket:
+    # Browser origins allowed to open ws://.../ws (comma-separated). Must list every origin the frontend is served
+    # from: Vite dev server, the gateway/ingress host in Kubernetes. Any other Origin header is refused with 403.
+    allowed-origins: ${WS_ALLOWED_ORIGINS:http://localhost:5173}
+    # STOMP heart-beats in both directions; a connection silent for longer is considered dead
+    heartbeat: 10s
+
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
