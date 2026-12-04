@@ -47,6 +47,9 @@
         <springdoc.version>3.2.1</springdoc.version>
         <mapstruct.version>1.6.3</mapstruct.version>
         <lombok-mapstruct-binding.version>0.2.0</lombok-mapstruct-binding.version>
+        <!-- JWT (JOSE) library used by common's JwtService. Chosen over jjwt because it has no Jackson dependency
+             (Boot 4 is on Jackson 3, jjwt-jackson still needs Jackson 2) and it is what Spring Security uses. -->
+        <nimbus-jose-jwt.version>10.11</nimbus-jose-jwt.version>
         <!-- lombok.version (1.18.48, Java 25 ready) and testcontainers.version come from Spring Boot -->
     </properties>
 
@@ -68,6 +71,11 @@
                 <version>${project.version}</version>
             </dependency>
 
+            <dependency>
+                <groupId>com.nimbusds</groupId>
+                <artifactId>nimbus-jose-jwt</artifactId>
+                <version>${nimbus-jose-jwt.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.mapstruct</groupId>
                 <artifactId>mapstruct</artifactId>

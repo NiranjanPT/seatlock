@@ -20,6 +20,12 @@
     <name>SeatLock :: Common</name>
 
     <dependencies>
+        <!-- JWT signing/verification (pure Java, no framework). Version pinned in the parent POM. -->
+        <dependency>
+            <groupId>com.nimbusds</groupId>
+            <artifactId>nimbus-jose-jwt</artifactId>
+        </dependency>
+
         <!-- Test-only: plain JUnit + AssertJ (versions managed by Spring Boot), no Spring needed -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
