@@ -1,0 +1,8 @@
+# Activated by AbstractIntegrationTest (@ActiveProfiles("test")). Test-only values, used nowhere else.
+# The datasource is not configured here: @ServiceConnection points it at the Testcontainers PostgreSQL.
+seatlock:
+  jwt:
+    secret: test-only-jwt-secret-never-used-outside-tests-0123456789
+  admin:
+    email: Admin@SeatLock.test
+    password: admin-test-password

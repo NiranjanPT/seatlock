@@ -53,7 +53,35 @@ The first `make infra-up` builds the MinIO image from source (a few minutes) and
 | Mailpit (inbox) | http://localhost:8025 (SMTP on 1025) |
 | MinIO S3 API / console | http://localhost:9002 / http://localhost:9003 |
 
-Local credentials live in `.env` (git-ignored, created from `.env.example`).
+Local credentials live in `.env` (git-ignored, created from `.env.example`). If your `.env` predates a new
+variable in `.env.example`, copy the new lines across: `make` never overwrites an existing `.env`.
+
+### Run a service locally
+
+Services read secrets (`DB_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSWORD`) only from environment variables. They have
+no defaults, and a service refuses to start without them. Export `.env`, then run the service:
+
+```bash
+set -a; . ./.env; set +a
+./mvnw -pl common install -DskipTests     # once, so the service can resolve the shared module
+./mvnw -pl auth-service spring-boot:run
+```
+
+| auth-service | URL |
+|---|---|
+| Swagger UI | http://localhost:8081/swagger-ui.html |
+| OpenAPI JSON | http://localhost:8081/v3/api-docs |
+
+## Authentication
+
+- `POST /api/v1/auth/register` creates a USER. Then `POST /api/v1/auth/login` returns a **15-minute access token**
+  (HS256 JWT with `sub`, `email`, `name`, `role`) and a **7-day refresh token** (opaque).
+- Send the access token as `Authorization: Bearer <token>`, for example to `GET /api/v1/users/me`.
+- `POST /api/v1/auth/refresh` exchanges a refresh token for a new pair. Refresh tokens **rotate** (single use), and
+  reusing an old one revokes the whole session, because that is how a stolen token shows itself.
+- `POST /api/v1/auth/logout` revokes the session's refresh tokens. Access tokens already issued stay valid until
+  they expire (at most 15 minutes): that is the trade-off for stateless verification.
+- Every error is an RFC 7807 `application/problem+json` body; clients branch on its `type`.
 
 ## How double-booking is prevented
 

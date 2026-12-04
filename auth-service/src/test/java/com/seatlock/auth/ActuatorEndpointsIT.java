@@ -2,51 +2,37 @@ package com.seatlock.auth;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.test.context.SpringBootTest;
 
 /**
- * Boots the whole application on a random port and checks the operational endpoints that Kubernetes and
- * Prometheus depend on. Uses the JDK HttpClient so the test is identical for MVC and WebFlux services.
+ * Checks the operational endpoints that Kubernetes and Prometheus depend on. This is an IT now because the
+ * application needs its database to start.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class ActuatorEndpointsTest {
-
-    @Value("${local.server.port}")
-    private int port;
-
-    private final HttpClient http = HttpClient.newHttpClient();
+class ActuatorEndpointsIT extends AbstractIntegrationTest {
 
     @Test
-    void healthIsUp() throws Exception {
-        HttpResponse<String> response = get("/actuator/health");
-
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body()).contains("\"status\":\"UP\"");
+    void healthIsUp() {
+        client.get().uri("/actuator/health").exchange()
+                .expectStatus().isOk()
+                .expectBody().jsonPath("$.status").isEqualTo("UP");
     }
 
     @Test
-    void livenessAndReadinessProbesAreUp() throws Exception {
-        assertThat(get("/actuator/health/liveness").body()).contains("\"status\":\"UP\"");
-        assertThat(get("/actuator/health/readiness").body()).contains("\"status\":\"UP\"");
+    void livenessAndReadinessProbesAreUp() {
+        client.get().uri("/actuator/health/liveness").exchange()
+                .expectStatus().isOk()
+                .expectBody().jsonPath("$.status").isEqualTo("UP");
+        client.get().uri("/actuator/health/readiness").exchange()
+                .expectStatus().isOk()
+                .expectBody().jsonPath("$.status").isEqualTo("UP");
     }
 
     @Test
-    void prometheusMetricsAreTaggedWithTheApplicationName() throws Exception {
-        HttpResponse<String> response = get("/actuator/prometheus");
+    void prometheusMetricsAreTaggedWithTheApplicationName() {
+        String body = client.get().uri("/actuator/prometheus").exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class).returnResult().getResponseBody();
 
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body()).contains("application=\"auth-service\"");
-    }
-
-    private HttpResponse<String> get(String path) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET().build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(body).contains("application=\"auth-service\"");
     }
 }

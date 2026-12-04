@@ -10,6 +10,40 @@ spring:
     name: auth-service
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/authdb}
+    username: ${DB_USERNAME:seatlock}
+    # A secret: no default. Locally it comes from .env (see README "Run a service locally").
+    password: ${DB_PASSWORD:}
+  jpa:
+    # Never keep the DB session open while the view renders: every query happens inside the service layer.
+    open-in-view: false
+    hibernate:
+      # Flyway owns the schema; Hibernate only checks that the entities match it and fails startup if not.
+      ddl-auto: validate
+  flyway:
+    locations: classpath:db/migration
+  mvc:
+    # Spring MVC's own errors (404, 405, unreadable JSON) are rendered as RFC 7807 ProblemDetail too
+    problemdetails:
+      enabled: true
+
+seatlock:
+  jwt:
+    # Shared with the gateway and every service (HS256). A secret: no default, startup fails if it is missing.
+    secret: ${JWT_SECRET:}
+    issuer: seatlock
+    access-token-ttl: 15m
+    refresh-token-ttl: 7d
+  admin:
+    # Bootstrap admin, created on startup if missing. Skipped (with a warning) when either value is empty.
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
+    name: ${ADMIN_NAME:SeatLock Admin}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
 
 management:
   endpoints:
