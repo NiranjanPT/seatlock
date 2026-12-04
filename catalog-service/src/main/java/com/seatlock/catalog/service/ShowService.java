@@ -7,6 +7,7 @@ import com.seatlock.catalog.api.dto.ShowDetailsResponse;
 import com.seatlock.catalog.api.dto.ShowRequest;
 import com.seatlock.catalog.api.dto.ShowResponse;
 import com.seatlock.catalog.api.dto.ShowtimeResponse;
+import com.seatlock.catalog.config.CacheNames;
 import com.seatlock.catalog.domain.Movie;
 import com.seatlock.catalog.domain.Screen;
 import com.seatlock.catalog.domain.SeatLayout;
@@ -26,11 +27,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Scheduling shows, and the read models built from them (showtimes, show details, booking's seating info). */
+/**
+ * Scheduling shows, and the read models built from them (showtimes, show details, booking's seating info), cached in
+ * Redis. Any show write also evicts movie search pages, because the city and date filters match movies through their
+ * shows.
+ */
 @Service
 @Transactional(readOnly = true)
 public class ShowService {
@@ -62,12 +70,14 @@ public class ShowService {
 
     // ---------------------------------------------------------------- reads
 
+    @Cacheable(cacheNames = CacheNames.SHOW, key = "#id")
     public ShowDetailsResponse get(UUID id) {
         Show show = findDetailed(id);
         return mapper.toDetails(show, layoutOf(show));
     }
 
     /** booking-service's view of a show: seats and prices (internal endpoint, CLAUDE.md decision 4). */
+    @Cacheable(cacheNames = CacheNames.SHOW_SEATING, key = "#id")
     public ShowSeatingInfo seatingInfo(UUID id) {
         Show show = findDetailed(id);
         return mapper.toSeatingInfo(show, layoutOf(show));
@@ -77,6 +87,7 @@ public class ShowService {
      * The movie's shows that have not started yet on {@code date} (default: today), optionally in one city,
      * grouped by theatre.
      */
+    @Cacheable(cacheNames = CacheNames.MOVIE_SHOWS, key = "#movieId + ':' + #city + ':' + #date")
     public MovieShowtimesResponse showtimes(UUID movieId, String city, LocalDate date) {
         if (!movies.existsById(movieId)) {
             throw new ResourceNotFoundException("Movie", movieId);
@@ -103,18 +114,25 @@ public class ShowService {
     // ---------------------------------------------------------------- admin writes
 
     @Transactional
+    @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.MOVIE_SHOWS}, allEntries = true)
     public ShowResponse create(ShowRequest request) {
         Show show = schedule(null, request);
         return mapper.toResponse(show);
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.SHOW_SEATING}, key = "#id"),
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.MOVIE_SHOWS}, allEntries = true)})
     public ShowResponse update(UUID id, ShowRequest request) {
         Show show = schedule(find(id), request);
         return mapper.toResponse(show);
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.SHOW_SEATING}, key = "#id"),
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.MOVIE_SHOWS}, allEntries = true)})
     public void delete(UUID id) {
         shows.delete(find(id));
     }

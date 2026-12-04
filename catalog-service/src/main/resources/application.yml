@@ -28,6 +28,14 @@ spring:
         default_batch_fetch_size: 50
   flyway:
     locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+  cache:
+    # Caches, TTLs and JSON serialisation are defined in CacheConfig (seatlock.cache.ttl below)
+    type: redis
   mvc:
     # Spring MVC's own errors (404, 405, unreadable JSON) are rendered as RFC 7807 ProblemDetail too
     problemdetails:
@@ -42,6 +50,15 @@ seatlock:
   catalog:
     # The cinemas' time zone: "shows on 10 Dec" means 10 Dec here. Times are stored in UTC.
     time-zone: ${CATALOG_TIME_ZONE:Asia/Kolkata}
+  cache:
+    # How long a cached read may be served before it is reloaded. Admin writes evict entries immediately, so a TTL
+    # only bounds staleness from changes made outside this service (or by a replica whose eviction was lost).
+    ttl:
+      movies: 5m          # search result pages
+      movie: 30m          # movie details
+      movie-shows: 2m     # a movie's showtimes on a day (short: shows drop off the list as they start)
+      show: 10m           # show details with seat layout and prices
+      show-seating: 10m   # booking-service's seats + prices of a show
 
 springdoc:
   swagger-ui:

@@ -9,6 +9,7 @@ import com.seatlock.catalog.api.dto.SeatLayoutResponse;
 import com.seatlock.catalog.api.dto.TheatreDetailsResponse;
 import com.seatlock.catalog.api.dto.TheatreRequest;
 import com.seatlock.catalog.api.dto.TheatreResponse;
+import com.seatlock.catalog.config.CacheNames;
 import com.seatlock.catalog.domain.Screen;
 import com.seatlock.catalog.domain.Seat;
 import com.seatlock.catalog.domain.SeatLayout;
@@ -22,10 +23,15 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Theatres, their screens and the screens' seat layouts. */
+/**
+ * Theatres, their screens and the screens' seat layouts. Only renames can make cached reads stale: theatre and screen
+ * names are embedded in show details and showtimes. Creating, deleting and re-laying-out need no eviction, because
+ * deletes and layout changes are refused while shows exist, and only shows put theatres into cached responses.
+ */
 @Service
 @Transactional(readOnly = true)
 public class TheatreService {
@@ -68,6 +74,7 @@ public class TheatreService {
     }
 
     @Transactional
+    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS}, allEntries = true)
     public TheatreResponse update(UUID id, TheatreRequest request) {
         Theatre theatre = findTheatre(id);
         theatre.update(request.name().trim(), request.city().trim(), request.address().trim());
@@ -95,6 +102,7 @@ public class TheatreService {
     }
 
     @Transactional
+    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS}, allEntries = true)
     public ScreenResponse renameScreen(UUID theatreId, UUID screenId, ScreenRequest request) {
         Screen screen = findScreen(theatreId, screenId);
         String name = request.name().trim();

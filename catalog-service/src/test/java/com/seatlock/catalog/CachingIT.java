@@ -1,0 +1,114 @@
+package com.seatlock.catalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.seatlock.catalog.api.dto.MovieResponse;
+import com.seatlock.catalog.api.dto.ShowRequest;
+import com.seatlock.catalog.api.dto.ShowResponse;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+/**
+ * The Redis read cache: values are plain JSON, reads are served from the cache, admin writes evict, and a broken
+ * cache entry never breaks a read.
+ *
+ * <p>"Served from the cache" is proven by changing the row behind the service's back with SQL: a cached read still
+ * returns the old value until an API write evicts the entry.
+ */
+class CachingIT extends AbstractIntegrationTest {
+
+    @Autowired
+    private StringRedisTemplate redis;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    private String getMovieTitle(UUID id) {
+        return client.get().uri("/api/v1/movies/{id}", id)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(MovieResponse.class).returnResult().getResponseBody().title();
+    }
+
+    @Test
+    void movieDetailsAreCachedAsPlainJson() {
+        MovieResponse movie = createMovie();
+        getMovieTitle(movie.id());
+
+        String json = redis.opsForValue().get("catalog::movie::" + movie.id());
+
+        assertThat(json).startsWith("{").contains("\"title\":\"" + movie.title() + "\"");
+        assertThat(json).doesNotContain("@class"); // no polymorphic type info, no Java class names
+        assertThat(redis.getExpire("catalog::movie::" + movie.id())).isPositive(); // has a TTL
+    }
+
+    @Test
+    void secondReadComesFromTheCacheUntilAnAdminWriteEvictsIt() {
+        MovieResponse movie = createMovie();
+        getMovieTitle(movie.id());
+
+        jdbc.update("update movies set title = 'Changed behind the cache' where id = ?", movie.id());
+        assertThat(getMovieTitle(movie.id())).isEqualTo(movie.title()); // still the cached value
+
+        client.put().uri("/api/v1/movies/{id}", movie.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(movieRequest("Updated through the API", "English", List.of("Drama")))
+                .exchange()
+                .expectStatus().isOk();
+        assertThat(getMovieTitle(movie.id())).isEqualTo("Updated through the API");
+    }
+
+    @Test
+    void schedulingAShowEvictsSearchPagesAndShowtimes() {
+        String city = "City" + unique();
+        Venue venue = createVenue(city);
+        MovieResponse movie = createMovie();
+        client.get().uri("/api/v1/movies?city={c}", city).exchange()
+                .expectBody().jsonPath("$.totalElements").isEqualTo(0); // cached: nothing showing yet
+
+        createShow(movie.id(), venue.screen().id(), localTime(2, 10));
+
+        client.get().uri("/api/v1/movies?city={c}", city).exchange()
+                .expectBody().jsonPath("$.content[0].id").isEqualTo(movie.id().toString());
+    }
+
+    @Test
+    void reschedulingEvictsShowDetailsAndBookingsSeatingInfo() {
+        Venue venue = createVenue("City" + unique());
+        MovieResponse movie = createMovie();
+        ShowResponse show = createShow(movie.id(), venue.screen().id(), localTime(2, 10));
+        client.get().uri("/api/v1/shows/{id}", show.id()).exchange().expectStatus().isOk();
+        client.get().uri("/internal/v1/shows/{id}", show.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(userToken())).exchange().expectStatus().isOk();
+        assertThat(redis.hasKey("catalog::show::" + show.id())).isTrue();
+        assertThat(redis.hasKey("catalog::show-seating::" + show.id())).isTrue();
+
+        client.put().uri("/api/v1/shows/{id}", show.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new ShowRequest(movie.id(), venue.screen().id(), localTime(2, 15), ALL_PRICES))
+                .exchange()
+                .expectStatus().isOk();
+
+        assertThat(redis.hasKey("catalog::show::" + show.id())).isFalse();
+        assertThat(redis.hasKey("catalog::show-seating::" + show.id())).isFalse();
+        client.get().uri("/api/v1/shows/{id}", show.id()).exchange()
+                .expectBody().jsonPath("$.startTime").isEqualTo(localTime(2, 15).toString());
+    }
+
+    @Test
+    void anUnreadableCacheEntryFallsBackToTheDatabase() {
+        MovieResponse movie = createMovie();
+        redis.opsForValue().set("catalog::movie::" + movie.id(), "this is not JSON");
+
+        // The deserialization error is logged by LoggingCacheErrorHandler and treated as a cache miss
+        assertThat(getMovieTitle(movie.id())).isEqualTo(movie.title());
+    }
+}

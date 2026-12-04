@@ -5,6 +5,7 @@ import com.seatlock.catalog.api.dto.MovieRequest;
 import com.seatlock.catalog.api.dto.MovieResponse;
 import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import com.seatlock.catalog.api.dto.PageResponse;
+import com.seatlock.catalog.config.CacheNames;
 import com.seatlock.catalog.domain.Genres;
 import com.seatlock.catalog.domain.Movie;
 import com.seatlock.catalog.repository.MovieRepository;
@@ -12,12 +13,18 @@ import com.seatlock.catalog.repository.MovieSpecifications;
 import com.seatlock.catalog.repository.ShowRepository;
 import java.time.Instant;
 import java.util.UUID;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Movie search, details and admin CRUD. */
+/**
+ * Movie search, details and admin CRUD. Reads are cached in Redis ({@link CacheNames}); every write evicts exactly the
+ * caches whose content it can change.
+ */
 @Service
 @Transactional(readOnly = true)
 public class MovieService {
@@ -42,6 +49,7 @@ public class MovieService {
      * City and date filters look at shows: "showing in Pune" means it has an upcoming show in Pune, and "on 10 Dec"
      * means it has a show on that local date that has not started yet.
      */
+    @Cacheable(cacheNames = CacheNames.MOVIES, key = "#search + ':' + #page + ':' + #size")
     public PageResponse<MovieSummaryResponse> search(MovieSearch search, int page, int size) {
         Instant showsFrom = null;
         Instant showsUntil = null;
@@ -57,18 +65,25 @@ public class MovieService {
         return PageResponse.of(movies.findAll(spec, PageRequest.of(page, size, SEARCH_ORDER)), mapper::toSummary);
     }
 
+    @Cacheable(cacheNames = CacheNames.MOVIE, key = "#id")
     public MovieResponse get(UUID id) {
         return mapper.toResponse(find(id));
     }
 
+    /** A new movie can appear in any search page. */
     @Transactional
+    @CacheEvict(cacheNames = CacheNames.MOVIES, allEntries = true)
     public MovieResponse create(MovieRequest request) {
         Movie movie = new Movie(request.title().trim(), request.description(), request.language().trim(),
                 Genres.normalise(request.genres()), request.durationMinutes(), request.rating(), request.releaseDate());
         return mapper.toResponse(movies.save(movie));
     }
 
+    /** Changes the movie's details, its search entries, and the movie summary embedded in show details. */
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.MOVIE, key = "#id"),
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW}, allEntries = true)})
     public MovieResponse update(UUID id, MovieRequest request) {
         Movie movie = find(id);
         movie.update(request.title().trim(), request.description(), request.language().trim(),
@@ -78,6 +93,9 @@ public class MovieService {
     }
 
     @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.MOVIE, key = "#id"),
+            @CacheEvict(cacheNames = CacheNames.MOVIES, allEntries = true)})
     public void delete(UUID id) {
         Movie movie = find(id);
         if (shows.existsByMovieId(id)) {

@@ -52,6 +52,16 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Read cache in Redis: @Cacheable on movie/show reads, JSON values, TTL per cache (CacheConfig) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-cache</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
         <!-- Entity -> DTO mapping (processor configured in the parent POM) -->
         <dependency>
             <groupId>org.mapstruct</groupId>
