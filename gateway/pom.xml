@@ -92,6 +92,23 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
+            <!--
+              Netty (Reactor Netty, under Spring Cloud Gateway) loads its native epoll transport with System.loadLibrary.
+              Since JDK 24 that "restricted method" prints a WARNING block to stderr at startup unless native access is
+              enabled (JEP 472). The warning bypasses logging, so it would break "one JSON object per line" in
+              containers. The executable jar's manifest grants it, so no JVM flag has to be remembered anywhere.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifestEntries>
+                            <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
 </project>
