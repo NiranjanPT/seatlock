@@ -63,15 +63,11 @@ class RedisCacheCircuitBreakerIT extends AbstractIntegrationTest {
 
         pauseRedis();
 
-        // First read(s): the cache get times out (2 s), PostgreSQL answers, the put times out too. The breaker opens.
-        int slowReads = 0;
-        while (redisCircuitBreaker.getState() == CircuitBreaker.State.CLOSED) {
-            assertThat(slowReads).as("breaker opened after a few failures").isLessThan(4);
-            long start = System.nanoTime();
-            assertThat(getTitle(movie.id())).isEqualTo(movie.title());
-            assertThat(millisSince(start)).as("read pays the Redis timeout").isGreaterThanOrEqualTo(1_500);
-            slowReads++;
-        }
+        // First read: the cache get times out (2 s), PostgreSQL answers, then the put times out too (2 s): writes are
+        // synchronous, so their failures reach the breaker. Two failures: the breaker opens.
+        long first = System.nanoTime();
+        assertThat(getTitle(movie.id())).isEqualTo(movie.title());
+        assertThat(millisSince(first)).as("first read pays the get and the put timeout").isGreaterThanOrEqualTo(3_500);
         assertThat(redisCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.OPEN);
 
         // Breaker open: Redis is not even called, reads are fast and correct

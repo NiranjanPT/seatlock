@@ -68,7 +68,11 @@ public class CacheConfig implements CachingConfigurer {
                 .constructParametricType(PageResponse.class, MovieSummaryResponse.class);
         return builder -> builder
                 .cacheWriter(new CircuitBreakingRedisCacheWriter(
-                        RedisCacheWriter.nonLockingRedisCacheWriter(connectionFactory, BatchStrategies.scan(500)),
+                        // Immediate (synchronous) writes: with Lettuce, puts, evictions and clears are otherwise
+                        // fire-and-forget, so their failures would never reach the breaker, a failed eviction would not
+                        // be noticed, and the post-outage clear could still be running when the next read comes in
+                        RedisCacheWriter.create(connectionFactory,
+                                writer -> writer.batchStrategy(BatchStrategies.scan(500)).immediateWrites()),
                         redisCircuitBreaker, CacheConfig::keyPrefix))
                 .disableCreateOnMissingCache()
                 .transactionAware()

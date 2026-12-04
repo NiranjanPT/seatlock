@@ -36,9 +36,10 @@ import org.springframework.data.redis.connection.RedisConnection;
  * and costs one refill. What is left: if this replica stops before Redis comes back, the list is lost and the entries
  * expire with their TTL (2-30 min, {@code seatlock.cache.ttl}).
  *
- * <p><b>Puts do not wait for Redis anyway:</b> with Lettuce, Spring Data Redis writes cache puts asynchronously, so
- * {@code put} returns at once and a failed write is never seen here. Reads and evictions are what the breaker judges
- * Redis by; while it is open, puts are skipped too.
+ * <p><b>The delegate must write synchronously</b> ({@code immediateWrites()} in {@link CacheConfig}). With Lettuce,
+ * Spring Data Redis otherwise sends puts, evictions and clears fire-and-forget: they return before Redis answered, so
+ * a failed eviction would never be seen (and never marked stale), and the clear after an outage could still be in
+ * flight when the read behind it runs, serving the stale entry once. The manual P7.1 check caught exactly that.
  *
  * <p>Only Redis outages ({@link DataAccessException}, and {@link CallNotPermittedException} while open) are absorbed;
  * anything else is a bug and propagates. Each real failure is logged at WARN (a few, until the breaker opens); skipped
