@@ -14,14 +14,14 @@ import org.springframework.test.web.servlet.client.RestTestClient;
 /**
  * Base class for integration tests: the full application on a random port, real infrastructure from
  * {@link TestcontainersConfiguration}, and a {@link RestTestClient} that sends real HTTP requests through the whole
- * stack, security filters included.
+ * stack, security filters included. catalog-service is replaced by a WireMock stub ({@link CatalogStub}).
  *
  * <p>All subclasses share the same configuration, so Spring's test-context cache reuses one application context (and
  * one set of containers) across IT classes. Tests stay independent by using their own random show and user ids, never
  * by cleaning tables.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, CatalogStubConfiguration.class})
 @ActiveProfiles("test")
 public abstract class AbstractIntegrationTest {
 
@@ -30,6 +30,10 @@ public abstract class AbstractIntegrationTest {
 
     @Autowired
     protected JwtService jwtService;
+
+    /** catalog-service stand-in: {@code catalog.newShow()} stubs a fresh show and returns it. */
+    @Autowired
+    protected CatalogStub catalog;
 
     protected RestTestClient client;
 

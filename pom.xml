@@ -52,6 +52,9 @@
         <nimbus-jose-jwt.version>10.11</nimbus-jose-jwt.version>
         <!-- AWS SDK for Java v2 (S3 presigned URLs for posters; MinIO locally, S3 on AWS) -->
         <aws-sdk.version>2.59.16</aws-sdk.version>
+        <!-- HTTP stub server for tests (booking-service stubs catalog-service). The standalone jar shades Jetty and
+             Jackson 2, so it cannot clash with Boot's versions. Latest stable; 4.x is still beta. -->
+        <wiremock.version>3.13.2</wiremock.version>
         <!-- lombok.version (1.18.48, Java 25 ready) and testcontainers.version come from Spring Boot -->
     </properties>
 
@@ -101,6 +104,11 @@
                 <groupId>org.springdoc</groupId>
                 <artifactId>springdoc-openapi-starter-webflux-ui</artifactId>
                 <version>${springdoc.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.wiremock</groupId>
+                <artifactId>wiremock-standalone</artifactId>
+                <version>${wiremock.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

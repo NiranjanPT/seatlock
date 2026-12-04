@@ -1,5 +1,7 @@
 package com.seatlock.booking.api;
 
+import com.seatlock.booking.client.CatalogUnavailableException;
+import com.seatlock.booking.service.ResourceNotFoundException;
 import com.seatlock.common.error.ProblemTypes;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
@@ -34,6 +36,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     static final URI CONCURRENT_UPDATE = ProblemTypes.of("concurrent-update");
+    static final URI CATALOG_UNAVAILABLE = ProblemTypes.of("catalog-unavailable");
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    ProblemDetail handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
+        return problem(HttpStatus.NOT_FOUND, ProblemTypes.NOT_FOUND, "Not found", ex.getMessage(), request);
+    }
+
+    /** catalog-service failed or timed out: a dependency problem, not a bug in the request. Already logged. */
+    @ExceptionHandler(CatalogUnavailableException.class)
+    ProblemDetail handleCatalogUnavailable(CatalogUnavailableException ex, HttpServletRequest request) {
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, CATALOG_UNAVAILABLE, "Catalog unavailable",
+                "Show details are temporarily unavailable. Please try again shortly.", request);
+    }
 
     /** Someone else changed the row since it was read (JPA {@code @Version}): reload and retry. */
     @ExceptionHandler(OptimisticLockingFailureException.class)

@@ -29,6 +29,13 @@ spring:
       port: ${REDIS_PORT:6379}
       # A lock call that takes longer than this fails, and the hold falls back to the database alone (HoldService)
       timeout: 2s
+  cache:
+    # Local in-memory cache of each show's seats + prices from catalog-service (CatalogClient). Short TTL: prices can
+    # change on a reschedule. Only the listed cache exists, so a typo in a cache name fails instead of creating one.
+    type: caffeine
+    cache-names: show-seating
+    caffeine:
+      spec: maximumSize=1000,expireAfterWrite=${CATALOG_CACHE_TTL:60s}
   mvc:
     # Spring MVC's own errors (404, 405, unreadable JSON) are rendered as RFC 7807 ProblemDetail too
     problemdetails:
@@ -40,6 +47,11 @@ seatlock:
     secret: ${JWT_SECRET:}
     issuer: seatlock
     access-token-ttl: 15m
+  catalog:
+    # catalog-service directly (not the gateway): its internal API is never exposed publicly (CLAUDE.md decision 4)
+    base-url: ${CATALOG_URL:http://localhost:8082}
+    connect-timeout: 2s
+    read-timeout: 3s
   booking:
     # How long held seats stay reserved for checkout: the Redis lock TTL and seat_holds.expires_at (CLAUDE.md: 5 min)
     hold-ttl: ${HOLD_TTL:5m}
