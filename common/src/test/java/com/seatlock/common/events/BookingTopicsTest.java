@@ -38,4 +38,15 @@ class BookingTopicsTest {
         assertThat(event.seatIds()).containsExactly("A1", "A2");
         assertThatThrownBy(() -> event.seatIds().add("B1")).isInstanceOf(UnsupportedOperationException.class);
     }
+
+    @Test
+    void toStringLeavesOutPersonalData() {
+        BookingEvent event = new BookingEvent(UUID.randomUUID(), BookingEventType.CONFIRMED, UUID.randomUUID(),
+                UUID.randomUUID(), "asha@example.com", "Asha Rao", UUID.randomUUID(), Instant.now(),
+                UUID.randomUUID(), "Orbit", "Garden City", "Screen 1", "Bengaluru", List.of("A1"),
+                new BigDecimal("150.00"), BookingEvent.CURRENCY_INR, "CODE", null, Instant.now());
+
+        assertThat(event.toString()).contains(event.eventId().toString(), event.bookingId().toString())
+                .doesNotContain("asha@example.com", "Asha Rao");
+    }
 }

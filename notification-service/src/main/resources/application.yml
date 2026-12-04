@@ -10,6 +10,60 @@ spring:
     name: notification-service
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      # One group: every event is handled by one instance; more instances share the partitions
+      group-id: notification-service
+      # A new group starts at the oldest retained event, so nothing published before the first start is missed
+      auto-offset-reset: earliest
+      # Deserialisers (JSON -> BookingEvent behind an ErrorHandlingDeserializer) are set in KafkaConfig
+    producer:
+      # Only used to publish dead letters; serialisers are set in KafkaConfig
+      acks: all
+      properties:
+        enable.idempotence: true
+    admin:
+      # Topics are created at startup; if Kafka is down then, startup goes on and consumers retry
+      fail-fast: false
+      operation-timeout: 10s
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+  mail:
+    # Mailpit locally (inbox at http://localhost:8025); any SMTP relay elsewhere. Credentials, if the relay needs
+    # them, come from SPRING_MAIL_USERNAME / SPRING_MAIL_PASSWORD (secrets, never in this file).
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    properties:
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+
+seatlock:
+  notification:
+    mail:
+      from: ${MAIL_FROM:SeatLock <no-reply@seatlock.local>}
+      # Show times in emails are written in the theatres' time zone
+      display-zone: ${MAIL_DISPLAY_ZONE:Asia/Kolkata}
+    retry:
+      # SMTP or Redis failures: 3 deliveries in total (1 s, then 2 s apart), then the dead-letter topic
+      attempts: 3
+      initial-interval: 1s
+      multiplier: 2.0
+      max-interval: 10s
+    in-progress:
+      # Event claimed by another consumer (or one that crashed mid-send): retry every 20 s, 4 times. 80 s is longer
+      # than dedup.processing-ttl, so a crashed consumer's claim expires and the email is sent, not dead-lettered.
+      interval: 20s
+      retries: 4
+    dedup:
+      processing-ttl: 60s
+      sent-ttl: 7d
+    # Replication factor of the topics declared here (1 on the single local broker)
+    topic-replicas: ${KAFKA_TOPIC_REPLICAS:1}
 
 management:
   endpoints:

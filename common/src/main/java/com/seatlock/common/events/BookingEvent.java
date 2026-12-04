@@ -51,6 +51,17 @@ public record BookingEvent(
         seatIds = seatIds == null ? null : List.copyOf(seatIds);
     }
 
+    /**
+     * Without {@code email} and {@code name}: frameworks log records on failure (Spring Kafka logs the failed
+     * {@code ConsumerRecord}, value included), and personal data must not reach the logs that way.
+     */
+    @Override
+    public String toString() {
+        return "BookingEvent[eventId=" + eventId + ", type=" + type + ", bookingId=" + bookingId + ", userId=" + userId
+                + ", showId=" + showId + ", seatIds=" + seatIds + ", amount=" + amount + ", occurredAt=" + occurredAt
+                + "]";
+    }
+
     /** Topic this event belongs on. */
     public String topic() {
         return BookingTopics.forType(type);

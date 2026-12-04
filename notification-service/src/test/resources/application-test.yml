@@ -1,0 +1,12 @@
+# Activated by AbstractIntegrationTest (@ActiveProfiles("test")). Kafka, Redis and the SMTP server come from
+# Testcontainers. Short intervals keep the retry and dead-letter tests fast.
+seatlock:
+  notification:
+    retry:
+      initial-interval: 200ms
+      multiplier: 2.0
+      max-interval: 1s
+    in-progress:
+      # 6 × 400 ms = 2.4 s, longer than the 1 s claim the crash test leaves behind
+      interval: 400ms
+      retries: 6
