@@ -36,6 +36,23 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webflux-ui</artifactId>
         </dependency>
+        <!--
+          Circuit breaker around the rate limiter's Redis call (same "redis" breaker as booking and catalog): while Redis
+          is down the limiter is skipped at once (fail open) instead of every request waiting for the Redis timeout.
+          Core + Micrometer binder (state and call metrics) + Reactor operator (the gateway is reactive).
+        -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-micrometer</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-reactor</artifactId>
+        </dependency>
         <!-- Bean Validation for the @Validated configuration properties -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -75,6 +92,12 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Waiting for the circuit breaker to close again in RedisCircuitBreakerIT -->
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
             <scope>test</scope>
         </dependency>
         <!-- Stand-in backends (auth, catalog, booking) that record what the gateway forwarded -->

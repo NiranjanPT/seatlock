@@ -23,7 +23,9 @@ spring:
       # Rate-limit token buckets. Same Redis as the services locally; its own instance/DB is fine in production.
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
-      timeout: 2s
+      # A rate-limit check normally takes about 1 ms. Short, because until the "redis" circuit breaker opens every
+      # request waits this long when Redis hangs (then the request is allowed: fail open).
+      timeout: ${REDIS_COMMAND_TIMEOUT:500ms}
       connect-timeout: 2s
   cloud:
     gateway:
@@ -81,6 +83,19 @@ springdoc:
         url: /api-docs/booking
 
 seatlock:
+  redis:
+    # Circuit breaker for the rate limiter's Redis call (RedisCircuitBreakerConfig), same keys as booking and catalog.
+    # Opens when at least half of the last 10 calls (and at least 5) failed or took 250 ms or more; then Redis is
+    # skipped for 10 s (requests are allowed without a limit: fail open), and 2 trial calls decide whether to close.
+    circuit-breaker:
+      sliding-window-size: 10
+      minimum-number-of-calls: 5
+      failure-rate-threshold: 50
+      # Below the 500 ms command timeout: a Redis that answers but slowly also opens the breaker
+      slow-call-duration-threshold: 250ms
+      slow-call-rate-threshold: 50
+      wait-in-open-state: ${REDIS_BREAKER_WAIT:10s}
+      permitted-calls-in-half-open-state: 2
   jwt:
     # Shared with auth-service and every service (HS256). A secret: no default, startup fails if it is missing.
     secret: ${JWT_SECRET:}
