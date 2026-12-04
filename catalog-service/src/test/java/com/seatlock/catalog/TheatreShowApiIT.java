@@ -233,6 +233,53 @@ class TheatreShowApiIT extends AbstractIntegrationTest {
         }
 
         @Test
+        void aShowKeepsItsScreenAndMovie() {
+            Venue venue = createVenue("City" + unique());
+            Venue otherVenue = createVenue("City" + unique());
+            MovieResponse movie = createMovie();
+            ShowResponse show = createShow(movie.id(), venue.screen().id(), localTime(2, 10));
+
+            for (ShowRequest change : List.of(
+                    new ShowRequest(movie.id(), otherVenue.screen().id(), localTime(2, 10), ALL_PRICES),
+                    new ShowRequest(createMovie().id(), venue.screen().id(), localTime(2, 10), ALL_PRICES))) {
+                client.put().uri("/api/v1/shows/{id}", show.id())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(change)
+                        .exchange()
+                        .expectStatus().isEqualTo(409)
+                        .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:show-locked");
+            }
+        }
+
+        @Test
+        void aShowThatHasStartedCanNeitherChangeNorBeDeleted() {
+            Venue venue = createVenue("City" + unique());
+            MovieResponse movie = createMovie();
+            // Straight SQL: the API refuses to schedule a show in the past
+            UUID showId = UUID.randomUUID();
+            Instant start = Instant.now().minusSeconds(600);
+            jdbc.update("""
+                    insert into shows (id, movie_id, screen_id, start_time, end_time, created_at, updated_at, version)
+                    values (?, ?, ?, ?, ?, now(), now(), 0)""",
+                    showId, movie.id(), venue.screen().id(), Timestamp.from(start),
+                    Timestamp.from(start.plusSeconds(7200)));
+
+            client.put().uri("/api/v1/shows/{id}", showId)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new ShowRequest(movie.id(), venue.screen().id(), localTime(2, 10), ALL_PRICES))
+                    .exchange()
+                    .expectStatus().isEqualTo(409)
+                    .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:show-started");
+            client.delete().uri("/api/v1/shows/{id}", showId)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                    .exchange()
+                    .expectStatus().isEqualTo(409)
+                    .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:show-started");
+        }
+
+        @Test
         void databaseRejectsOverlapsEvenWithoutTheServiceCheck() {
             Venue venue = createVenue("City" + unique());
             MovieResponse movie = createMovie();

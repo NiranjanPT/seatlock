@@ -126,8 +126,16 @@ public class ShowService {
             @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.SHOW_SEATING}, key = "#id"),
             @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.MOVIE_SHOWS}, allEntries = true)})
     public ShowResponse update(UUID id, ShowRequest request) {
-        Show show = schedule(find(id), request);
-        return mapper.toResponse(show);
+        Show show = find(id);
+        requireNotStarted(show);
+        // Only the start time and the prices may change. booking-service has seats (keyed by this screen's seat ids),
+        // holds and bookings (with this movie's title) for the show, so moving it to another screen or movie would
+        // leave them pointing at seats and a film the show no longer has.
+        if (!show.getMovie().getId().equals(request.movieId()) || !show.getScreen().getId().equals(request.screenId())) {
+            throw new ConflictException(ConflictException.Reason.SHOW_LOCKED, "Show " + id
+                    + " keeps its movie and screen; delete it and schedule a new show to change them.");
+        }
+        return mapper.toResponse(schedule(show, request));
     }
 
     @Transactional
@@ -135,7 +143,9 @@ public class ShowService {
             @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.SHOW_SEATING}, key = "#id"),
             @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.MOVIE_SHOWS}, allEntries = true)})
     public void delete(UUID id) {
-        shows.delete(find(id));
+        Show show = find(id);
+        requireNotStarted(show);
+        shows.delete(show);
     }
 
     /**
@@ -181,6 +191,17 @@ public class ShowService {
         if (!missing.isEmpty()) {
             throw new InvalidRequestException("missing-prices", "Missing seat prices",
                     "The screen has " + missing + " seats, but the show has no price for them.");
+        }
+    }
+
+    /**
+     * A show that has started is history: its tickets were used (or refunded by booking's rules), and analytics
+     * report on it. Neither rescheduling nor deleting it makes sense.
+     */
+    private void requireNotStarted(Show show) {
+        if (!show.getStartTime().isAfter(time.now())) {
+            throw new ConflictException(ConflictException.Reason.SHOW_STARTED,
+                    "Show " + show.getId() + " has already started and can no longer be changed or deleted.");
         }
     }
 

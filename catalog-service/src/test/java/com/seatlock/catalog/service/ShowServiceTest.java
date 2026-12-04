@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -81,8 +82,9 @@ class ShowServiceTest {
                 new Seat("A", 1, 1, 1, SeatCategory.SILVER), new Seat("A", 2, 1, 2, SeatCategory.SILVER),
                 new Seat("B", 1, 2, 1, SeatCategory.RECLINER), new Seat("B", 2, 2, 2, SeatCategory.RECLINER)));
 
-        when(movies.findById(movie.getId())).thenReturn(Optional.of(movie));
-        when(screens.findByIdForUpdate(screen.getId())).thenReturn(Optional.of(screen));
+        // lenient: the update/delete guards below reject a request before the movie or screen is loaded
+        lenient().when(movies.findById(movie.getId())).thenReturn(Optional.of(movie));
+        lenient().when(screens.findByIdForUpdate(screen.getId())).thenReturn(Optional.of(screen));
     }
 
     private ShowRequest request(Map<SeatCategory, BigDecimal> prices) {
@@ -160,5 +162,77 @@ class ShowServiceTest {
         when(shows.saveAndFlush(any(Show.class))).thenThrow(other);
 
         assertThatThrownBy(() -> service.create(request(silverAndRecliner()))).isSameAs(other);
+    }
+    @Test
+    void anExistingShowKeepsItsScreen() {
+        Show existing = existingShow(START);
+        UUID otherScreen = UUID.randomUUID();
+
+        assertThatThrownBy(() -> service.update(existing.getId(),
+                new ShowRequest(movie.getId(), otherScreen, START, silverAndRecliner())))
+                .isInstanceOf(ConflictException.class)
+                .extracting("reason").isEqualTo(ConflictException.Reason.SHOW_LOCKED);
+        verify(shows, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void anExistingShowKeepsItsMovie() {
+        Show existing = existingShow(START);
+
+        assertThatThrownBy(() -> service.update(existing.getId(),
+                new ShowRequest(UUID.randomUUID(), screen.getId(), START, silverAndRecliner())))
+                .isInstanceOf(ConflictException.class)
+                .extracting("reason").isEqualTo(ConflictException.Reason.SHOW_LOCKED);
+        verify(shows, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void startTimeAndPricesOfAnUpcomingShowCanChange() {
+        Show existing = existingShow(START);
+        when(layouts.findByScreenId(screen.getId())).thenReturn(Optional.of(layout));
+        when(shows.saveAndFlush(existing)).thenReturn(existing);
+        Instant later = START.plusSeconds(3600);
+
+        service.update(existing.getId(), new ShowRequest(movie.getId(), screen.getId(), later, silverAndRecliner()));
+
+        assertThat(existing.getStartTime()).isEqualTo(later);
+        assertThat(existing.getEndTime()).isEqualTo(later.plusSeconds(150 * 60));
+    }
+
+    @Test
+    void aShowThatHasStartedCannotBeRescheduled() {
+        Show started = existingShow(NOW.minusSeconds(60));
+
+        assertThatThrownBy(() -> service.update(started.getId(), request(silverAndRecliner())))
+                .isInstanceOf(ConflictException.class)
+                .extracting("reason").isEqualTo(ConflictException.Reason.SHOW_STARTED);
+        verify(shows, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void aShowThatHasStartedCannotBeDeleted() {
+        Show started = existingShow(NOW);
+
+        assertThatThrownBy(() -> service.delete(started.getId()))
+                .isInstanceOf(ConflictException.class)
+                .extracting("reason").isEqualTo(ConflictException.Reason.SHOW_STARTED);
+        verify(shows, never()).delete(any());
+    }
+
+    @Test
+    void anUpcomingShowCanBeDeleted() {
+        Show upcoming = existingShow(START);
+
+        service.delete(upcoming.getId());
+
+        verify(shows).delete(upcoming);
+    }
+
+    /** A saved show of {@link #movie} on {@link #screen}, returned by {@code shows.findById}. */
+    private Show existingShow(Instant start) {
+        Show show = new Show(movie, screen, start, silverAndRecliner());
+        ReflectionTestUtils.setField(show, "id", UUID.randomUUID());
+        when(shows.findById(show.getId())).thenReturn(Optional.of(show));
+        return show;
     }
 }

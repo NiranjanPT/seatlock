@@ -19,7 +19,14 @@ public class ConflictException extends RuntimeException {
          * The movie has shows, so its duration can no longer change: each show's stored end time (and with it the
          * screen's no-overlap rule) was computed from the old duration.
          */
-        DURATION_LOCKED("duration-locked", "Movie duration is locked");
+        DURATION_LOCKED("duration-locked", "Movie duration is locked"),
+        /**
+         * A show's movie and screen cannot change: booking-service keys its seats, holds and bookings to the screen's
+         * seat ids and copies the movie into every booking. Delete the show and schedule a new one instead.
+         */
+        SHOW_LOCKED("show-locked", "Show movie and screen are fixed"),
+        /** The show has already started (or ended): it is history and can no longer be changed or deleted. */
+        SHOW_STARTED("show-started", "Show has started");
 
         private final String slug;
         private final String title;
