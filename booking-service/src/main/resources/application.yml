@@ -10,6 +10,51 @@ spring:
     name: booking-service
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/bookingdb}
+    username: ${DB_USERNAME:seatlock}
+    # A secret: no default. Locally it comes from .env (see README "Run a service locally").
+    password: ${DB_PASSWORD:}
+  jpa:
+    # Never keep the DB session open while the view renders: every query happens inside the service layer.
+    open-in-view: false
+    hibernate:
+      # Flyway owns the schema; Hibernate only checks that the entities match it and fails startup if not.
+      ddl-auto: validate
+  flyway:
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      # A lock call that takes longer than this fails, and the hold falls back to the database alone (HoldService)
+      timeout: 2s
+  mvc:
+    # Spring MVC's own errors (404, 405, unreadable JSON) are rendered as RFC 7807 ProblemDetail too
+    problemdetails:
+      enabled: true
+
+seatlock:
+  jwt:
+    # Shared with the gateway and every service (HS256). A secret: no default, startup fails if it is missing.
+    secret: ${JWT_SECRET:}
+    issuer: seatlock
+    access-token-ttl: 15m
+  booking:
+    # How long held seats stay reserved for checkout: the Redis lock TTL and seat_holds.expires_at (CLAUDE.md: 5 min)
+    hold-ttl: ${HOLD_TTL:5m}
+    # Most seats one hold may contain
+    max-seats-per-hold: ${MAX_SEATS_PER_HOLD:10}
+    sweeper:
+      # Releases holds whose time is up. Safe to run on every replica at once (see HoldSweeper).
+      enabled: true
+      interval: 10s
+      # Holds expired per run; the rest are picked up by the next run
+      batch-size: 100
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
 
 management:
   endpoints:

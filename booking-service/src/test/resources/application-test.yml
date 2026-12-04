@@ -1,0 +1,5 @@
+# Activated by AbstractIntegrationTest (@ActiveProfiles("test")). Test-only values, used nowhere else.
+# The datasource and Redis are not configured here: @ServiceConnection points them at the Testcontainers containers.
+seatlock:
+  jwt:
+    secret: test-only-jwt-secret-never-used-outside-tests-0123456789
