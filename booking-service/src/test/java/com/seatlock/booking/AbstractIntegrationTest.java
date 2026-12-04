@@ -1,7 +1,10 @@
 package com.seatlock.booking;
 
+import com.seatlock.booking.api.dto.BookingResponse;
+import com.seatlock.booking.api.dto.CheckoutRequest;
 import com.seatlock.booking.api.dto.HoldRequest;
 import com.seatlock.booking.api.dto.HoldResponse;
+import com.seatlock.booking.payment.PaymentSimulation;
 import com.seatlock.booking.service.SeatLocks;
 import com.seatlock.common.security.Role;
 import com.seatlock.common.security.jwt.JwtService;
@@ -9,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,7 +38,7 @@ import org.springframework.test.web.servlet.client.RestTestClient;
  * by cleaning tables.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import({TestcontainersConfiguration.class, CatalogStubConfiguration.class})
+@Import({TestcontainersConfiguration.class, CatalogStubConfiguration.class, PaymentTestConfiguration.class})
 @ActiveProfiles("test")
 public abstract class AbstractIntegrationTest {
 
@@ -58,11 +62,20 @@ public abstract class AbstractIntegrationTest {
     @Autowired
     protected SimpleBrokerMessageHandler stompBroker;
 
+    /** The payment provider as the application sees it: counts calls, can block or fail on demand. */
+    @Autowired
+    protected TestPaymentGateway payments;
+
     protected RestTestClient client;
 
     @BeforeEach
     void setUpClient() {
         client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
+
+    @AfterEach
+    void resetPayments() {
+        payments.reset();
     }
 
     /** A signed access token for {@code userId} with role USER, exactly as auth-service would issue it. */
@@ -89,6 +102,52 @@ public abstract class AbstractIntegrationTest {
         return postHold(userId, showId, seatIds)
                 .expectStatus().isCreated()
                 .expectBody(HoldResponse.class).returnResult().getResponseBody();
+    }
+
+    /** A signed access token with role ADMIN. */
+    protected String adminToken() {
+        return jwtService.createAccessToken(UUID.randomUUID(), "admin@example.com", "Admin", Role.ADMIN);
+    }
+
+    // ---------------------------------------------------------------- checkout through the API
+
+    protected RestTestClient.ResponseSpec postCheckout(UUID userId, String idempotencyKey, UUID holdId,
+            PaymentSimulation simulate) {
+        RestTestClient.RequestBodySpec request = client.post().uri("/api/v1/bookings")
+                .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(userId)))
+                .contentType(MediaType.APPLICATION_JSON);
+        if (idempotencyKey != null) {
+            request.header("Idempotency-Key", idempotencyKey);
+        }
+        return request.body(new CheckoutRequest(holdId, simulate)).exchange();
+    }
+
+    /** Checks out with a fresh key and expects a confirmed booking. */
+    protected BookingResponse checkout(UUID userId, UUID holdId) {
+        return postCheckout(userId, UUID.randomUUID().toString(), holdId, PaymentSimulation.SUCCESS)
+                .expectStatus().isCreated()
+                .expectBody(BookingResponse.class).returnResult().getResponseBody();
+    }
+
+    protected String bookingStatus(UUID bookingId) {
+        return jdbc.sql("SELECT status FROM bookings WHERE id = ?").param(bookingId).query(String.class).single();
+    }
+
+    protected String refundStatus(UUID bookingId) {
+        return jdbc.sql("SELECT refund_status FROM bookings WHERE id = ?").param(bookingId).query(String.class)
+                .single();
+    }
+
+    /** The booking made from a hold, if any. */
+    protected UUID bookingOfHold(UUID holdId) {
+        return jdbc.sql("SELECT id FROM bookings WHERE hold_id = ?").param(holdId).query(UUID.class).optional()
+                .orElse(null);
+    }
+
+    /** Outbox events of a booking, oldest first: {@code topic} values. */
+    protected List<String> outboxTopics(UUID bookingId) {
+        return jdbc.sql("SELECT topic FROM outbox_events WHERE aggregate_id = ? ORDER BY created_at, id")
+                .param(bookingId).query(String.class).list();
     }
 
     // ---------------------------------------------------------------- live updates (STOMP)

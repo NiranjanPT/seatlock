@@ -16,13 +16,15 @@ import org.springframework.validation.annotation.Validated;
  *                        Whole seconds, because the lock uses {@code SET ... EX seconds}.
  * @param maxSeatsPerHold most seats in one hold
  * @param sweeper         the job that releases expired holds
+ * @param cancelCutoff    a confirmed booking can be cancelled until this long before the show starts
  */
 @Validated
 @ConfigurationProperties("seatlock.booking")
 public record BookingProperties(
         @NotNull @DurationMin(seconds = 1) Duration holdTtl,
         @Min(1) @Max(50) int maxSeatsPerHold,
-        @NotNull @Valid Sweeper sweeper) {
+        @NotNull @Valid Sweeper sweeper,
+        @NotNull Duration cancelCutoff) {
 
     /**
      * @param enabled   run the scheduled sweep in this instance

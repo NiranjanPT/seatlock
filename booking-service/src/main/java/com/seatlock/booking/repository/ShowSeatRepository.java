@@ -78,4 +78,36 @@ public interface ShowSeatRepository extends JpaRepository<ShowSeat, UUID> {
             RETURNING seat_id
             """)
     List<String> releaseSeats(@Param("holdId") UUID holdId);
+
+    /**
+     * Checkout: the hold's seats become BOOKED. Only seats still HELD by this hold qualify, so a seat that a newer
+     * hold took over after this one expired is not booked; the caller compares the count with the hold's seats and
+     * rolls back if one is missing. BOOKED rows keep {@code hold_id}, which links them to the booking.
+     *
+     * @return how many seats were booked
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(nativeQuery = true, value = """
+            UPDATE show_seats
+               SET status = 'BOOKED', version = version + 1
+             WHERE hold_id = :holdId
+               AND status = 'HELD'
+            """)
+    int bookSeats(@Param("holdId") UUID holdId);
+
+    /**
+     * Cancellation: the booking's seats go back on sale. Same shape as {@link #releaseSeats}, for BOOKED seats.
+     *
+     * @return the freed seat ids, in no particular order
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    @Query(nativeQuery = true, value = """
+            UPDATE show_seats
+               SET status = 'AVAILABLE', hold_id = NULL, held_by = NULL, hold_expires_at = NULL,
+                   version = version + 1
+             WHERE hold_id = :holdId
+               AND status = 'BOOKED'
+            RETURNING seat_id
+            """)
+    List<String> freeBookedSeats(@Param("holdId") UUID holdId);
 }

@@ -7,3 +7,6 @@ seatlock:
     # base-url comes from the WireMock stub (CatalogStubConfiguration). A short read timeout keeps the slow-catalog
     # test fast.
     read-timeout: 1s
+  payment:
+    # Instant mock payments in tests; a test that needs a slow or failing provider uses TestPaymentGateway
+    mock-latency: 0s

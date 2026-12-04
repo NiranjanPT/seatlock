@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -23,7 +24,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * same way.
  *
  * <p>Order: first the database, in one transaction (hold status + seats), then, after the commit, the Redis locks and
- * the live update (RELEASED/EXPIRED) for the seats that were freed.
+ * the live update (RELEASED/EXPIRED) for the seats that were freed. {@link #closeInTransaction} does the same inside
+ * a caller's transaction (checkout compensation), with the after-commit work deferred to that transaction's commit.
  * If the process dies between the two, the locks still expire at the end of their TTL; the database is already right.
  *
  * <p><b>Safe under races</b> (user releases while the sweeper on another replica expires, or P5 converts):
@@ -75,37 +77,54 @@ public class HoldCloser {
      *         the user or checkout got there first
      */
     private boolean close(UUID holdId, HoldStatus outcome) {
-        SeatHold closed;
         try {
-            closed = transaction.execute(status -> {
+            Boolean closed = transaction.execute(status -> {
                 SeatHold hold = holds.findById(holdId).orElse(null);
                 if (hold == null || !hold.isActive()
                         || (outcome == HoldStatus.EXPIRED && !hold.isExpiredAt(clock.instant()))) {
-                    return null;
+                    return false;
                 }
-                if (outcome == HoldStatus.EXPIRED) {
-                    hold.expire();
-                } else {
-                    hold.release();
-                }
-                // Flush now: UPDATE seat_holds ... WHERE id = ? AND version = ? fails here if we lost a race
-                holds.saveAndFlush(hold);
-                List<String> freed = showSeats.releaseSeats(holdId);
-                announce(hold, freed, outcome);
-                return hold;
+                closeInTransaction(hold, outcome);
+                return true;
             });
+            return Boolean.TRUE.equals(closed);
         } catch (OptimisticLockingFailureException e) {
             log.debug("Hold {} was closed concurrently by another request or replica", holdId);
             return false;
         }
-        if (closed == null) {
-            return false;
+    }
+
+    /**
+     * Closes an ACTIVE hold as part of the caller's transaction: checkout's compensation uses this so that "booking
+     * FAILED" and "hold RELEASED + seats free" commit together or not at all.
+     *
+     * <p>The Redis compare-and-delete, the metric and the log line run only after that transaction commits.
+     *
+     * @throws org.springframework.dao.OptimisticLockingFailureException another transaction changed the hold since it
+     *         was loaded (the caller's transaction is then rolled back)
+     * @throws IllegalStateException the hold is not ACTIVE, or no transaction is active
+     */
+    public void closeInTransaction(SeatHold hold, HoldStatus outcome) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("closeInTransaction needs the caller's transaction");
         }
-        locks.releaseQuietly(closed.getShowId(), closed.getSeatIds(), holdId);
-        metrics.holdClosed(outcome);
-        log.info("Hold {} {} ({} seats of show {})", holdId, outcome.name().toLowerCase(), closed.getSeatIds().size(),
-                closed.getShowId());
-        return true;
+        if (outcome == HoldStatus.EXPIRED) {
+            hold.expire();
+        } else {
+            hold.release();
+        }
+        // Flush now: UPDATE seat_holds ... WHERE id = ? AND version = ? fails here if we lost a race
+        holds.saveAndFlush(hold);
+        List<String> freed = showSeats.releaseSeats(hold.getId());
+        announce(hold, freed, outcome);
+        UUID holdId = hold.getId();
+        UUID showId = hold.getShowId();
+        List<String> seatIds = hold.getSeatIds();
+        AfterCommit.run(() -> {
+            locks.releaseQuietly(showId, seatIds, holdId);
+            metrics.holdClosed(outcome);
+            log.info("Hold {} {} ({} seats of show {})", holdId, outcome.name().toLowerCase(), seatIds.size(), showId);
+        });
     }
 
     /**

@@ -2,8 +2,14 @@ package com.seatlock.booking.api;
 
 import com.seatlock.booking.client.CatalogUnavailableException;
 import com.seatlock.booking.service.ActiveHoldExistsException;
+import com.seatlock.booking.service.CheckoutInProgressException;
 import com.seatlock.booking.service.HoldConvertedException;
+import com.seatlock.booking.service.HoldExpiredException;
+import com.seatlock.booking.service.HoldNotActiveException;
+import com.seatlock.booking.service.IdempotencyKeyRequiredException;
+import com.seatlock.booking.service.IdempotencyKeyReusedException;
 import com.seatlock.booking.service.InvalidSeatsException;
+import com.seatlock.booking.service.NotBookingOwnerException;
 import com.seatlock.booking.service.NotHoldOwnerException;
 import com.seatlock.booking.service.ResourceNotFoundException;
 import com.seatlock.booking.service.SeatsUnavailableException;
@@ -48,6 +54,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     static final URI ACTIVE_HOLD_EXISTS = ProblemTypes.of("active-hold-exists");
     static final URI SHOW_STARTED = ProblemTypes.of("show-started");
     static final URI HOLD_CONVERTED = ProblemTypes.of("hold-converted");
+    static final URI HOLD_NOT_ACTIVE = ProblemTypes.of("hold-not-active");
+    static final URI HOLD_EXPIRED = ProblemTypes.of("hold-expired");
+    static final URI CHECKOUT_IN_PROGRESS = ProblemTypes.of("checkout-in-progress");
+    static final URI IDEMPOTENCY_KEY_REUSED = ProblemTypes.of("idempotency-key-reused");
+    static final URI MISSING_IDEMPOTENCY_KEY = ProblemTypes.of("missing-idempotency-key");
 
     /** Some seats are taken. {@code seatIds} lists exactly those, so the UI can mark them and keep the rest. */
     @ExceptionHandler(SeatsUnavailableException.class)
@@ -75,6 +86,41 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(HoldConvertedException.class)
     ProblemDetail handleConverted(HoldConvertedException ex, HttpServletRequest request) {
         return problem(HttpStatus.CONFLICT, HOLD_CONVERTED, "Hold already checked out", ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(HoldNotActiveException.class)
+    ProblemDetail handleHoldNotActive(HoldNotActiveException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, HOLD_NOT_ACTIVE, "Hold not active", ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(HoldExpiredException.class)
+    ProblemDetail handleHoldExpired(HoldExpiredException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, HOLD_EXPIRED, "Hold expired", ex.getMessage(), request);
+    }
+
+    /** Another checkout of this hold (or with this key) is still running: retry later with the same key. */
+    @ExceptionHandler(CheckoutInProgressException.class)
+    ProblemDetail handleCheckoutInProgress(CheckoutInProgressException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, CHECKOUT_IN_PROGRESS, "Checkout in progress", ex.getMessage(), request);
+    }
+
+    /** The same Idempotency-Key with a different body: a client bug, so 422 rather than a replay. */
+    @ExceptionHandler(IdempotencyKeyReusedException.class)
+    ProblemDetail handleKeyReused(IdempotencyKeyReusedException ex, HttpServletRequest request) {
+        return problem(HttpStatus.UNPROCESSABLE_CONTENT, IDEMPOTENCY_KEY_REUSED, "Idempotency key reused",
+                ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(IdempotencyKeyRequiredException.class)
+    ProblemDetail handleKeyRequired(IdempotencyKeyRequiredException ex, HttpServletRequest request) {
+        return problem(HttpStatus.BAD_REQUEST, MISSING_IDEMPOTENCY_KEY, "Idempotency key required", ex.getMessage(),
+                request);
+    }
+
+    @ExceptionHandler(NotBookingOwnerException.class)
+    ProblemDetail handleNotBookingOwner(NotBookingOwnerException ex, HttpServletRequest request) {
+        return problem(HttpStatus.FORBIDDEN, ProblemTypes.FORBIDDEN, "Forbidden",
+                "This booking belongs to another user.", request);
     }
 
     /** Same 400 shape as Bean Validation, for the seat rules only the service can check. */

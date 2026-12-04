@@ -21,7 +21,7 @@ import org.hibernate.type.SqlTypes;
  * "User U holds these seats of show S until {@code expiresAt}" (CLAUDE.md decision 2). Schema:
  * V1__create_seat_holds_and_show_seats.sql.
  *
- * <p>State changes ({@link #release()}, {@link #expire()}, P5's convert) go through this entity, so {@code @Version}
+ * <p>State changes ({@link #release()}, {@link #expire()}, {@link #convert()}) go through this entity, so {@code @Version}
  * decides races between them: a user's release, the sweeper on another replica and checkout can all try to close
  * the same hold at once, and Hibernate's {@code UPDATE ... WHERE id = ? AND version = ?} lets exactly one win. The
  * losers get an optimistic-locking exception and treat the hold as already closed.
@@ -107,6 +107,15 @@ public class SeatHold {
     public void expire() {
         requireActive();
         status = HoldStatus.EXPIRED;
+    }
+
+    /**
+     * Checkout succeeded: the seats now belong to a booking. Like release and expiry, this is decided by
+     * {@code @Version}, so of a checkout and a concurrent sweep/release exactly one changes the hold.
+     */
+    public void convert() {
+        requireActive();
+        status = HoldStatus.CONVERTED;
     }
 
     private void requireActive() {

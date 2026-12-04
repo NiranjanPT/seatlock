@@ -63,7 +63,7 @@ class HoldServiceTest {
     @BeforeEach
     void setUp() {
         BookingProperties properties = new BookingProperties(TTL, 3,
-                new BookingProperties.Sweeper(true, Duration.ofSeconds(10), 100));
+                new BookingProperties.Sweeper(true, Duration.ofSeconds(10), 100), Duration.ofHours(2));
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         HoldMetrics metrics = new HoldMetrics(registry, holds, clock);
         service = new HoldService(catalog, seatInitializer, holds, showSeats, locks, closer, transaction, properties,
@@ -194,7 +194,8 @@ class HoldServiceTest {
     @Test
     void aShowThatHasStartedCannotBeHeld() {
         ShowSeatingInfo started = new ShowSeatingInfo(UUID.randomUUID(), show.movieId(), show.movieTitle(),
-                show.theatreId(), show.theatreName(), show.city(), show.screenId(), show.screenName(), NOW, NOW.plus(Duration.ofHours(2)), show.seats(), show.prices());
+                show.theatreId(), show.theatreName(), show.city(), show.screenId(), show.screenName(), NOW,
+                NOW.plus(Duration.ofHours(2)), show.seats(), show.prices());
         when(catalog.getSeating(started.showId())).thenReturn(started);
 
         assertThatThrownBy(() -> service.hold(userId, started.showId(), List.of("A1")))

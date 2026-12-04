@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.seatlock.booking.domain.Booking;
 import com.seatlock.booking.domain.BookingStatus;
+import com.seatlock.booking.domain.RefundStatus;
 import com.seatlock.booking.domain.SeatHold;
+import com.seatlock.booking.domain.ShowSnapshot;
 import com.seatlock.booking.repository.BookingRepository;
 import com.seatlock.booking.repository.SeatHoldRepository;
 import java.math.BigDecimal;
@@ -77,15 +79,45 @@ class SchemaIT extends AbstractIntegrationTest {
     void aBookingIsUniquePerHold() {
         SeatHold hold = newHold(UUID.randomUUID(), UUID.randomUUID());
 
-        Booking booking = bookings.save(new Booking(hold.getUserId(), hold.getShowId(), hold.getId(),
-                hold.getSeatIds(), hold.getAmount()));
+        Booking booking = bookings.save(newBooking(hold));
         assertThat(bookings.findByHoldId(hold.getId())).get()
-                .extracting(Booking::getId, Booking::getStatus)
-                .containsExactly(booking.getId(), BookingStatus.PENDING);
+                .extracting(Booking::getId, Booking::getStatus, Booking::getRefundStatus)
+                .containsExactly(booking.getId(), BookingStatus.PENDING_PAYMENT, RefundStatus.NONE);
 
-        assertThatThrownBy(() -> bookings.saveAndFlush(new Booking(hold.getUserId(), hold.getShowId(), hold.getId(),
-                hold.getSeatIds(), hold.getAmount())))
+        assertThatThrownBy(() -> bookings.saveAndFlush(newBooking(hold)))
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasMessageContaining("ux_bookings_hold");
+    }
+
+    @Test
+    void aConfirmedBookingMustHaveATicketAndAFailedOneAReason() {
+        Booking booking = bookings.save(newBooking(newHold(UUID.randomUUID(), UUID.randomUUID())));
+
+        assertThatThrownBy(() -> jdbc.sql("UPDATE bookings SET status = 'CONFIRMED' WHERE id = ?")
+                .param(booking.getId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_bookings_ticket_when_confirmed");
+        assertThatThrownBy(() -> jdbc.sql("UPDATE bookings SET status = 'FAILED' WHERE id = ?")
+                .param(booking.getId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_bookings_reason_when_failed");
+    }
+
+    @Test
+    void ticketCodesAreUnique() {
+        Booking first = bookings.save(newBooking(newHold(UUID.randomUUID(), UUID.randomUUID())));
+        Booking second = bookings.save(newBooking(newHold(UUID.randomUUID(), UUID.randomUUID())));
+        String sql = "UPDATE bookings SET status = 'CONFIRMED', ticket_code = 'AAAA-BBBB-CCCC-DDDD',"
+                + " confirmed_at = now() WHERE id = ?";
+        jdbc.sql(sql).param(first.getId()).update();
+
+        assertThatThrownBy(() -> jdbc.sql(sql).param(second.getId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ux_bookings_ticket_code");
+    }
+
+    private static Booking newBooking(SeatHold hold) {
+        return new Booking(hold, "someone@example.com", "Someone", new ShowSnapshot(UUID.randomUUID(), "Orbit",
+                "Garden City Cinemas", "Screen 1", "Bengaluru", Instant.now().plus(2, ChronoUnit.DAYS)));
     }
 }

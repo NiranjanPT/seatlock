@@ -47,7 +47,16 @@ public record SeatStatusChanged(
         return closed(hold, freedSeatIds, SeatEventType.EXPIRED, now);
     }
 
-    /** Checkout converted a hold into a booking. The hook for P5: its convert transaction publishes this. */
+    /**
+     * A cancelled booking gave its seats back (BOOKED → AVAILABLE). Announced as RELEASED: for clients the seats
+     * simply became free again. {@code holdId} is the hold the booking was made from.
+     */
+    public static SeatStatusChanged released(UUID showId, List<String> freedSeatIds, UUID holdId, Instant now) {
+        return new SeatStatusChanged(UUID.randomUUID(), showId, freedSeatIds, SeatEventType.RELEASED, holdId, null,
+                now);
+    }
+
+    /** Checkout converted a hold into a booking. Published by checkout's confirm transaction. */
     public static SeatStatusChanged booked(UUID showId, List<String> seatIds, UUID holdId, Instant now) {
         return new SeatStatusChanged(UUID.randomUUID(), showId, seatIds, SeatEventType.BOOKED, holdId, null, now);
     }

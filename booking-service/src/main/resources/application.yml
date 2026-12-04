@@ -36,6 +36,12 @@ spring:
     cache-names: show-seating
     caffeine:
       spec: maximumSize=1000,expireAfterWrite=${CATALOG_CACHE_TTL:60s}
+  task:
+    scheduling:
+      pool:
+        # Sweeper, checkout recovery and housekeeping run on their own threads, so one slow job (a database or
+        # payment-provider hiccup) does not delay the others
+        size: 4
   mvc:
     # Spring MVC's own errors (404, 405, unreadable JSON) are rendered as RFC 7807 ProblemDetail too
     problemdetails:
@@ -63,6 +69,33 @@ seatlock:
       interval: 10s
       # Holds expired per run; the rest are picked up by the next run
       batch-size: 100
+    # A confirmed booking can be cancelled until this long before the show starts
+    cancel-cutoff: ${CANCEL_CUTOFF:2h}
+
+  payment:
+    # Honour the checkout request's "simulate": SUCCESS|FAILURE (demo, tests). Switch off where real payments would
+    # happen: then every mock charge is approved and clients cannot pick the outcome.
+    simulation-enabled: ${PAYMENT_SIMULATION_ENABLED:true}
+    # How long a mock charge takes
+    mock-latency: ${PAYMENT_MOCK_LATENCY:300ms}
+
+  checkout:
+    # A booking still PENDING_PAYMENT after this long is treated as abandoned (its saga's instance died): failed,
+    # refunded, seats released. Far above any real payment latency.
+    stale-after: 2m
+    # Refunds still owed this long after being recorded are retried
+    refund-retry-after: 30s
+    # How long Idempotency-Keys are remembered
+    idempotency-retention: 24h
+    recovery:
+      # Abandons stale checkouts and retries refunds. Safe to run on every replica at once (see CheckoutRecovery).
+      enabled: true
+      interval: 30s
+      batch-size: 50
+
+  housekeeping:
+    # Deletes expired idempotency keys
+    interval: 1h
 
   websocket:
     # Browser origins allowed to open ws://.../ws (comma-separated). Must list every origin the frontend is served
