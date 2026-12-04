@@ -1,0 +1,100 @@
+# SeatLock — project context for Claude Code
+
+SeatLock is a distributed movie/event ticket booking platform built as a portfolio project
+to demonstrate industry-level **Java + DevOps** skills. The owner (Niranjan, B.Tech CSE student)
+must be able to explain every design decision in interviews — prefer clear, conventional,
+well-commented code over clever code. Deadline: 7 Dec 2026.
+
+## Repositories (all under github.com/NiranjanPT)
+| Repo | Purpose | Local path |
+|---|---|---|
+| `seatlock` | Application monorepo (this repo) | `~/projects/seatlock` |
+| `seatlock-gitops` | Helm chart + per-env values watched by ArgoCD | `~/projects/seatlock-gitops` |
+| `seatlock-jenkins-lib` | Jenkins Shared Library (`vars/*.groovy`) | `~/projects/seatlock-jenkins-lib` |
+
+## Architecture
+```
+React (Vite+TS) ──► Spring Cloud Gateway (JWT, rate limit, CORS) ──► auth-service
+                                                                 ├─► catalog-service
+                                                                 ├─► booking-service (REST + STOMP WebSocket)
+                                                                 └─► (notification-service has no public API)
+booking-service ──Kafka──► notification-service ──SMTP──► Mailpit (local) 
+Redis: seat locks (SET NX EX), catalog cache, gateway rate limit, WebSocket fan-out (pub/sub)
+PostgreSQL: one instance, one database per service (authdb, catalogdb, bookingdb)
+Object storage: MinIO locally, AWS S3 in the cloud (movie posters)
+```
+
+## Stack (use these; pick latest mutually compatible patch versions)
+- **Java 25**, **Spring Boot 4.x**, Spring Cloud release train compatible with Boot 4.x (verify!)
+- Maven multi-module with **Maven Wrapper** (`./mvnw`), parent POM manages versions
+- Spring Web, Spring Security 6/7 + JWT (jjwt or nimbus), Spring Data JPA, Flyway, Validation,
+  Spring Kafka, Spring Data Redis, Spring WebSocket (STOMP), Actuator + Micrometer Prometheus,
+  springdoc-openapi, MapStruct, Lombok (optional — keep usage light)
+- Tests: JUnit 5, Mockito, AssertJ, **Testcontainers** (PostgreSQL, Redis, Kafka)
+- Frontend: React + TypeScript + Vite, Tailwind CSS, React Router, TanStack Query, Zustand,
+  Axios (JWT refresh interceptor), React Hook Form + Zod, @stomp/stompjs, Recharts, qrcode.react,
+  Vitest + React Testing Library, Playwright
+
+## Modules & ports
+| Module | Port | DB |
+|---|---|---|
+| `common` (shared DTOs, Kafka event records, error model, JWT utils) | — | — |
+| `gateway` | 8080 | — |
+| `auth-service` | 8081 | authdb |
+| `catalog-service` | 8082 | catalogdb |
+| `booking-service` | 8083 | bookingdb |
+| `notification-service` | 8084 | — |
+| `frontend` | 5173 (dev) / 80 (nginx container) | — |
+
+Local infra (`docker-compose.yml` at repo root): PostgreSQL 5432, Redis 6379, Kafka 9092 (KRaft, single node),
+Kafka UI 8086, Mailpit SMTP 1025 / UI 8025, MinIO 9002 (API) / 9003 (console).
+**Do not use ports 8090, 8091, 9000** (Jenkins, Nexus, SonarQube run there). The host has 16 GB RAM — keep
+container memory modest.
+
+## Domain rules (must be implemented exactly)
+- Seat states: AVAILABLE → HELD (5 min) → BOOKED, or HELD → AVAILABLE on expiry/cancel/payment failure.
+- **Double-booking prevention, two layers:** Redis lock `SET seat:{showId}:{seatId} {userId} NX EX 300`
+  + JPA `@Version` optimistic locking on the seat/booking row. Include a test firing 100 parallel hold
+  requests at one seat → exactly 1 success.
+- Expired holds release automatically (scheduled sweeper; Redis keyspace events optional).
+- Every seat state change is broadcast over STOMP topic `/topic/shows/{showId}/seats`; with multiple
+  booking-service replicas, fan out through Redis pub/sub so all clients get every update.
+- Checkout is a **Saga**: hold → mock payment (success/failure chosen by request) → confirm; on failure
+  compensate (release seats, booking = FAILED). Publish Kafka events `booking.confirmed`,
+  `booking.cancelled`, `booking.failed`; notification-service consumes, sends email, retries, then DLT.
+- Roles: USER, ADMIN. Admin: CRUD movies/theatres/screens/shows, seat-layout builder with categories
+  (SILVER/GOLD/RECLINER + price), poster upload (presigned URL), analytics (bookings/day, revenue/show, occupancy %).
+
+## Conventions
+- Package root `com.seatlock.<service>`; layers: `api` (controllers, DTOs) / `domain` / `service` / `repository` / `config`.
+- REST: `/api/v1/...`; errors via `@RestControllerAdvice` returning RFC 7807 `ProblemDetail`.
+- Validate all request DTOs (`@Valid`). Map with MapStruct. No entity leaks through controllers.
+- Config from env vars with sensible local defaults (`${DB_URL:jdbc:postgresql://localhost:5432/authdb}`).
+  **Never hard-code or commit secrets.** JWT secret via `JWT_SECRET`.
+- Every request gets a correlation ID (`X-Correlation-Id`) propagated through gateway, services and Kafka headers; log it.
+- Actuator: expose `health`, `info`, `prometheus`; liveness/readiness probes enabled.
+- Custom metrics: `seatlock_seat_holds_active`, `seatlock_bookings_total{status}`.
+- Write tests with every feature. `./mvnw verify` must pass before every commit.
+- Commit in small steps with Conventional Commits (`feat(booking): ...`).
+
+## CI/CD facts (used by Jenkinsfile / Helm / Terraform)
+- Jenkins (Docker, localhost:8090) → multibranch job `seatlock`, Shared Library name `seatlock-lib` (branch `main`).
+- Build agents: `maven:3-eclipse-temurin-25`, `node:24`. Jenkins container has Docker CLI + AWS CLI.
+- Inside Jenkins network: SonarQube `http://sonarqube:9000` (server name `sonar`), Nexus `http://nexus:8081`
+  (`maven-releases`, `maven-snapshots`, `maven-public`). Maven settings live in `ci/settings.xml`.
+- Jenkins credential IDs: `github-creds`, `sonar-token`, `nexus-creds`, `aws-access-key-id`,
+  `aws-secret-access-key`, `nvd-api-key`, `dockerhub-creds`, `slack-token` (channel `#seatlock-ci`).
+- AWS region **ap-southeast-2**, account 969788248493.
+  ECR: `969788248493.dkr.ecr.ap-southeast-2.amazonaws.com/seatlock/{gateway,auth-service,catalog-service,booking-service,notification-service,frontend}`.
+  Terraform state bucket `seatlock-tfstate-969788248493`; EC2 key pair `seatlock-key`.
+- Pipeline stages: checkout → build & unit test → SonarQube + quality gate → OWASP Dependency-Check
+  (NVD key) → publish JARs to Nexus → Docker build → Trivy (fail on CRITICAL) → push to ECR →
+  update image tag in `seatlock-gitops` → (main) manual approval for prod → Slack notify.
+- Kubernetes: local **minikube** (ingress + metrics-server, ArgoCD in `argocd`, kube-prometheus-stack
+  release `monitoring` in `monitoring`); AWS: k3s on EC2 (default) and optional EKS, both via Terraform.
+
+## How to work in this repo
+- Before large changes, outline a short plan, then implement.
+- After each feature: run tests, show a short summary of what changed and **why** (interview-ready),
+  then commit.
+- Ask before adding a new external service or changing ports/architecture above.
