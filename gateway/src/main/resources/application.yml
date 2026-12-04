@@ -63,6 +63,23 @@ spring:
                 # Browsers may cache a preflight answer for an hour.
                 max-age: 3600
 
+springdoc:
+  # One Swagger UI for the whole API: http://localhost:8080/swagger-ui.html. It loads each service's OpenAPI document
+  # through the /api-docs/* routes (RoutesConfig), and "Try it out" calls go through the gateway like any client's.
+  # SPRINGDOC_ENABLED=false (AWS) turns off the UI, the gateway's own (empty) document and the /api-docs/* routes.
+  api-docs:
+    enabled: ${SPRINGDOC_ENABLED:true}
+  swagger-ui:
+    enabled: ${SPRINGDOC_ENABLED:true}
+    path: /swagger-ui.html
+    urls:
+      - name: auth
+        url: /api-docs/auth
+      - name: catalog
+        url: /api-docs/catalog
+      - name: booking
+        url: /api-docs/booking
+
 seatlock:
   jwt:
     # Shared with auth-service and every service (HS256). A secret: no default, startup fails if it is missing.

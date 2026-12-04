@@ -79,8 +79,16 @@ seatlock:
       show-seating: 10m   # booking-service's seats + prices of a show
 
 springdoc:
+  # The OpenAPI JSON (/v3/api-docs) and Swagger UI. The gateway aggregates all three services' docs at
+  # http://localhost:8080/swagger-ui.html. Off where the API surface should not be advertised: SPRINGDOC_ENABLED=false
+  # (AWS). Set explicitly, which also silences springdoc's "enabled by default" warning.
+  api-docs:
+    enabled: ${SPRINGDOC_ENABLED:true}
   swagger-ui:
+    enabled: ${SPRINGDOC_ENABLED:true}
     path: /swagger-ui.html
+  # Service-to-service endpoints are not part of the public API, so they are not documented either
+  paths-to-exclude: /internal/**
 
 management:
   endpoints:

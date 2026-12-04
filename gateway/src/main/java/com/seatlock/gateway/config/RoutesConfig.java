@@ -3,6 +3,8 @@ package com.seatlock.gateway.config;
 import static com.seatlock.gateway.config.Routes.ACCESS_METADATA;
 
 import com.seatlock.gateway.config.Routes.Access;
+import java.net.URI;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.route.RouteLocator;
 import org.springframework.cloud.gateway.route.builder.GatewayFilterSpec;
 import org.springframework.cloud.gateway.route.builder.RouteLocatorBuilder;
@@ -22,14 +24,21 @@ import org.springframework.context.annotation.Configuration;
  *
  * <p>Paths keep their {@code /api/v1} prefix: the services serve the same paths, so no rewriting is needed and a URL
  * means the same thing at the gateway and at the service.
+ *
+ * <p>API docs: {@code /api-docs/auth|catalog|booking} are the services' OpenAPI documents ({@code /v3/api-docs} there),
+ * which the gateway's Swagger UI ({@code /swagger-ui.html}) lists. They exist only while
+ * {@code springdoc.api-docs.enabled} is true ({@code SPRINGDOC_ENABLED=false} on AWS removes them and the UI). They are
+ * not under {@code /v3/api-docs/...}: springdoc's own {@code /v3/api-docs/{group}} handler on the gateway would answer
+ * before any route is looked up.
  */
 @Configuration(proxyBeanMethods = false)
 public class RoutesConfig {
 
     @Bean
-    RouteLocator seatlockRoutes(RouteLocatorBuilder builder, GatewayProperties properties) {
+    RouteLocator seatlockRoutes(RouteLocatorBuilder builder, GatewayProperties properties,
+            @Value("${springdoc.api-docs.enabled:true}") boolean apiDocsEnabled) {
         GatewayProperties.Routes urls = properties.routes();
-        return builder.routes()
+        RouteLocatorBuilder.Builder routes = builder.routes()
                 // WebSocket upgrade (STOMP). SCG's WebsocketRoutingFilter switches http:// to ws:// when the request
                 // is an upgrade, so the same booking URL works. No gateway token check: browsers cannot send headers
                 // on the handshake; booking validates the JWT in the STOMP CONNECT frame (and the Origin header).
@@ -68,8 +77,22 @@ public class RoutesConfig {
                         .path("/api/v1/movies/**", "/api/v1/theatres/**", "/api/v1/shows/**", "/api/v1/admin/**")
                         .filters(RoutesConfig::commonFilters)
                         .metadata(ACCESS_METADATA, Access.PUBLIC_READS.name())
-                        .uri(urls.catalogServiceUrl()))
-                .build();
+                        .uri(urls.catalogServiceUrl()));
+        if (apiDocsEnabled) {
+            apiDocs(routes, Routes.AUTH_DOCS, "/api-docs/auth", urls.authServiceUrl());
+            apiDocs(routes, Routes.CATALOG_DOCS, "/api-docs/catalog", urls.catalogServiceUrl());
+            apiDocs(routes, Routes.BOOKING_DOCS, "/api-docs/booking", urls.bookingServiceUrl());
+        }
+        return routes.build();
+    }
+
+    /** {@code path} → the service's {@code /v3/api-docs}, public (documentation describes the API, it is not data). */
+    private static void apiDocs(RouteLocatorBuilder.Builder routes, String id, String path, URI serviceUrl) {
+        routes.route(id, r -> r.order(Routes.ORDER_API_DOCS)
+                .path(path)
+                .filters(filters -> commonFilters(filters).setPath("/v3/api-docs"))
+                .metadata(ACCESS_METADATA, Access.PUBLIC.name())
+                .uri(serviceUrl));
     }
 
     /**

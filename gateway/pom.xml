@@ -28,6 +28,14 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis-reactive</artifactId>
         </dependency>
+        <!--
+          Swagger UI for the whole API in one place (/swagger-ui.html): it lists the OpenAPI documents of auth, catalog and
+          booking, fetched through the gateway's /api-docs/{service} routes. WebFlux variant, like the gateway.
+        -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webflux-ui</artifactId>
+        </dependency>
         <!-- Bean Validation for the @Validated configuration properties -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

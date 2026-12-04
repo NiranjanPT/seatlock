@@ -16,8 +16,14 @@ class OpenApiIT extends AbstractIntegrationTest {
                 .jsonPath("$.paths['/api/v1/movies/{id}/shows']").exists()
                 .jsonPath("$.paths['/api/v1/theatres/{theatreId}/screens/{screenId}/layout'].put").exists()
                 .jsonPath("$.paths['/api/v1/shows/{id}']").exists()
-                .jsonPath("$.paths['/internal/v1/shows/{id}']").exists()
-                .jsonPath("$.components.securitySchemes.bearerAuth.scheme").isEqualTo("bearer");
+                // booking's internal endpoint is not part of the public API (springdoc.paths-to-exclude)
+                .jsonPath("$.paths['/internal/v1/shows/{id}']").doesNotExist()
+                .jsonPath("$.components.securitySchemes.bearerAuth.scheme").isEqualTo("bearer")
+                // Relative: "Try it out" calls whichever origin served the docs (the gateway, in its Swagger UI)
+                .jsonPath("$.servers[0].url").isEqualTo("/")
+                // Admin writes send the token after "Authorize"; public reads do not need it
+                .jsonPath("$.paths['/api/v1/movies'].post.security[0].bearerAuth").exists()
+                .jsonPath("$.paths['/api/v1/movies'].get.security").doesNotExist();
     }
 
     @Test

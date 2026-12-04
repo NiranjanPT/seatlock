@@ -21,6 +21,9 @@ public final class Routes {
     public static final String AUTH = "auth";
     public static final String AUTH_USERS = "auth-users";
     public static final String CATALOG = "catalog";
+    public static final String AUTH_DOCS = "auth-docs";
+    public static final String CATALOG_DOCS = "catalog-docs";
+    public static final String BOOKING_DOCS = "booking-docs";
 
     /**
      * Route orders: lower wins. Booking's nested {@code /api/v1/shows/*}{@code /holds|seats} must be checked before
@@ -31,6 +34,7 @@ public final class Routes {
     public static final int ORDER_BOOKING = 20;
     public static final int ORDER_AUTH = 30;
     public static final int ORDER_CATALOG = 100;
+    public static final int ORDER_API_DOCS = 200;
 
     /** Route metadata key holding the {@link Access} name. */
     public static final String ACCESS_METADATA = "seatlock-access";

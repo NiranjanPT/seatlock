@@ -15,7 +15,10 @@ class OpenApiIT extends AbstractIntegrationTest {
                 .jsonPath("$.paths['/api/v1/shows/{showId}/holds'].post").exists()
                 .jsonPath("$.paths['/api/v1/shows/{showId}/holds/{holdId}'].delete").exists()
                 .jsonPath("$.paths['/api/v1/shows/{showId}/seats'].get").exists()
-                .jsonPath("$.components.securitySchemes.bearerAuth.scheme").isEqualTo("bearer");
+                .jsonPath("$.components.securitySchemes.bearerAuth.scheme").isEqualTo("bearer")
+                .jsonPath("$.servers[0].url").isEqualTo("/")
+                .jsonPath("$.paths['/api/v1/bookings'].post.security[0].bearerAuth").exists()
+                .jsonPath("$.paths['/api/v1/bookings/me'].get.security[0].bearerAuth").exists();
     }
 
     @Test
