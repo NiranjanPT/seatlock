@@ -18,7 +18,8 @@ React (Vite+TS) ──► Spring Cloud Gateway (JWT, rate limit, CORS) ──►
                                                                  ├─► catalog-service
                                                                  ├─► booking-service (REST + STOMP WebSocket)
                                                                  └─► (notification-service has no public API)
-booking-service ──Kafka──► notification-service ──SMTP──► Mailpit (local) 
+booking-service ──REST (internal, direct)──► catalog-service   (seat layout + prices, cached)
+booking-service ──Kafka──► notification-service ──SMTP──► Mailpit (local)
 Redis: seat locks (SET NX EX), catalog cache, gateway rate limit, WebSocket fan-out (pub/sub)
 PostgreSQL: one instance, one database per service (authdb, catalogdb, bookingdb)
 Object storage: MinIO locally, AWS S3 in the cloud (movie posters)
@@ -53,9 +54,10 @@ container memory modest.
 
 ## Domain rules (must be implemented exactly)
 - Seat states: AVAILABLE → HELD (5 min) → BOOKED, or HELD → AVAILABLE on expiry/cancel/payment failure.
-- **Double-booking prevention, two layers:** Redis lock `SET seat:{showId}:{seatId} {userId} NX EX 300`
-  + JPA `@Version` optimistic locking on the seat/booking row. Include a test firing 100 parallel hold
-  requests at one seat → exactly 1 success.
+- **Double-booking prevention, two layers:** Redis lock `SET seat:{showId}:{seatId} {holdId} NX EX 300`
+  + JPA `@Version` optimistic locking on the seat/booking row. Release and sweep delete the key only via a
+  Lua compare-and-delete (`if GET == holdId then DEL`), so a hold can never free another hold's lock.
+  Include a test firing 100 parallel hold requests at one seat → exactly 1 success.
 - Expired holds release automatically (scheduled sweeper; Redis keyspace events optional).
 - Every seat state change is broadcast over STOMP topic `/topic/shows/{showId}/seats`; with multiple
   booking-service replicas, fan out through Redis pub/sub so all clients get every update.
@@ -64,6 +66,22 @@ container memory modest.
   `booking.cancelled`, `booking.failed`; notification-service consumes, sends email, retries, then DLT.
 - Roles: USER, ADMIN. Admin: CRUD movies/theatres/screens/shows, seat-layout builder with categories
   (SILVER/GOLD/RECLINER + price), poster upload (presigned URL), analytics (bookings/day, revenue/show, occupancy %).
+
+## Decisions (approved 4 Dec 2026 — follow these)
+1. **Gateway routes:** RESTful nested paths. Booking routes `/api/v1/shows/*/seats/**` and `/api/v1/shows/*/holds/**`
+   have higher priority (lower `order`) than catalog's `/api/v1/shows/**`; a gateway test proves each path's target.
+2. **`seat_hold` table:** id, userId, showId, expiresAt, status `ACTIVE|RELEASED|EXPIRED|CONVERTED`, createdAt, version;
+   `ShowSeat.holdId` references it.
+3. **Redis lock value is `{holdId}`** (not userId), `SET NX EX 300`; release/sweep use Lua compare-and-delete.
+4. **booking → catalog over REST:** `RestClient` to catalog's internal endpoints directly (not via gateway), base URL
+   from env var, connect/read timeouts, layout + prices cached.
+5. **JWT access token carries `email` and `name` claims;** booking copies them into Kafka events. notification never calls auth.
+6. **Defence in depth:** gateway validates JWT (+ rate limits) and every service re-validates it with the shared
+   `JWT_SECRET` (HS256); `X-User-*` headers are never trusted alone. `common` stays framework-neutral
+   (pure JWT parse/verify, DTOs, constants — no Spring Web/WebFlux dependencies).
+7. **Gateway = Spring Cloud Gateway WebFlux variant** with `RedisRateLimiter`.
+8. **MinIO is built from source** (`infra/minio/Dockerfile`, tag `RELEASE.2025-10-15T17-29-55Z` → image `seatlock/minio:2025-10-15`)
+   because upstream images are no longer pullable; Testcontainers uses this same image via `GenericContainer`, never `minio/minio`.
 
 ## Conventions
 - Package root `com.seatlock.<service>`; layers: `api` (controllers, DTOs) / `domain` / `service` / `repository` / `config`.
