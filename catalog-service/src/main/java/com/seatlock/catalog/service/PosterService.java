@@ -10,13 +10,10 @@ import java.net.URI;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -33,15 +30,14 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequ
  *       {@code movies/{movieId}/{uuid}.{ext}}. The signature covers the Content-Type, so the upload must use it.</li>
  *   <li><b>Confirm:</b> a presigned PUT cannot limit the size or prove the upload happened, so the admin confirms the
  *       key and we {@code HEAD} the object: it must exist, belong to this movie, be an allowed type and not exceed the
- *       size limit. Only then does the movie point at it (and the previous poster is deleted).</li>
+ *       size limit. Only then does the movie point at it; the previous poster is deleted after the commit
+ *       ({@link PosterObjects}).</li>
  *   <li><b>Download:</b> {@code GET /api/v1/movies/{id}/poster} redirects to a short-lived presigned GET. The bucket
  *       stays private, and cached movie JSON holds only that stable API path, never an expiring URL.</li>
  * </ol>
  */
 @Service
 public class PosterService {
-
-    private static final Logger log = LoggerFactory.getLogger(PosterService.class);
 
     /** Allowed content types and the file extension used in the key. */
     static final Map<String, String> ALLOWED_TYPES = Map.of(
@@ -54,14 +50,16 @@ public class PosterService {
     private final S3Client s3;
     private final S3Presigner presigner;
     private final StorageProperties properties;
+    private final PosterObjects objects;
 
     public PosterService(MovieService movies, MovieMapper mapper, S3Client s3, S3Presigner presigner,
-            StorageProperties properties) {
+            StorageProperties properties, PosterObjects objects) {
         this.movies = movies;
         this.mapper = mapper;
         this.s3 = s3;
         this.presigner = presigner;
         this.properties = properties;
+        this.objects = objects;
     }
 
     @Transactional(readOnly = true)
@@ -93,18 +91,19 @@ public class PosterService {
         }
         HeadObjectResponse head = head(key);
         if (!ALLOWED_TYPES.containsKey(String.valueOf(head.contentType()).toLowerCase(Locale.ROOT))) {
-            deleteQuietly(key);
+            objects.deleteNow(key); // rejected: nothing references it
             throw invalid("The uploaded object is not a JPEG, PNG or WebP image.");
         }
         if (head.contentLength() > properties.maxPosterSize().toBytes()) {
-            deleteQuietly(key);
+            objects.deleteNow(key); // rejected: nothing references it
             throw invalid("The poster is larger than " + properties.maxPosterSize().toKilobytes() + " KB.");
         }
 
         String previous = movie.getPosterKey();
         movie.setPosterKey(key);
         if (previous != null && !previous.equals(key)) {
-            deleteQuietly(previous);
+            // Only once the movie points at the new key for good: on a rollback the old poster must still exist
+            objects.deleteAfterCommit(previous);
         }
         return mapper.toResponse(movie);
     }
@@ -132,15 +131,6 @@ public class PosterService {
                 throw invalid("Nothing has been uploaded to this key yet (or the upload URL expired).");
             }
             throw e;
-        }
-    }
-
-    private void deleteQuietly(String key) {
-        try {
-            s3.deleteObject(request -> request.bucket(properties.bucket()).key(key));
-        } catch (SdkException e) {
-            // An orphaned object only costs storage; it must not fail the request
-            log.warn("Could not delete poster object {}: {}", key, e.getMessage());
         }
     }
 

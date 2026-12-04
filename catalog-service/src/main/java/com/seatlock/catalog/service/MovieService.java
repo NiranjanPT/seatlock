@@ -37,12 +37,15 @@ public class MovieService {
     private final ShowRepository shows;
     private final MovieMapper mapper;
     private final CatalogTime time;
+    private final PosterObjects posters;
 
-    public MovieService(MovieRepository movies, ShowRepository shows, MovieMapper mapper, CatalogTime time) {
+    public MovieService(MovieRepository movies, ShowRepository shows, MovieMapper mapper, CatalogTime time,
+            PosterObjects posters) {
         this.movies = movies;
         this.shows = shows;
         this.mapper = mapper;
         this.time = time;
+        this.posters = posters;
     }
 
     /**
@@ -119,6 +122,9 @@ public class MovieService {
                     "Movie " + id + " has shows; delete its shows first.");
         }
         movies.delete(movie);
+        if (movie.getPosterKey() != null) {
+            posters.deleteAfterCommit(movie.getPosterKey()); // the bucket keeps nothing of a deleted movie
+        }
     }
 
     Movie find(UUID id) {

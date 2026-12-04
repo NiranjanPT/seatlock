@@ -118,6 +118,22 @@ class PosterUploadIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void deletingAMovieDeletesItsPoster() throws Exception {
+        MovieResponse movie = createMovie();
+        PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
+        put(upload, "image/png", PNG);
+        confirm(movie.id(), upload.key()).expectStatus().isOk();
+
+        client.delete().uri("/api/v1/movies/{id}", movie.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .exchange()
+                .expectStatus().isNoContent();
+
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(upload.key())))
+                .isInstanceOf(NoSuchKeyException.class);
+    }
+
+    @Test
     void uploadMustUseTheSignedContentType() throws Exception {
         MovieResponse movie = createMovie();
         PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
