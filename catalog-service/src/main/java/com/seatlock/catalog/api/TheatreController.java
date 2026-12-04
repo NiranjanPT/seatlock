@@ -5,6 +5,7 @@ import com.seatlock.catalog.api.dto.TheatreDetailsResponse;
 import com.seatlock.catalog.api.dto.TheatreResponse;
 import com.seatlock.catalog.service.TheatreService;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,7 +27,7 @@ public class TheatreController {
     }
 
     @GetMapping
-    public List<TheatreResponse> list(@RequestParam(required = false) String city) {
+    public List<TheatreResponse> list(@RequestParam(required = false) @Size(max = 100) String city) {
         return theatres.list(city == null || city.isBlank() ? null : city.trim());
     }
 

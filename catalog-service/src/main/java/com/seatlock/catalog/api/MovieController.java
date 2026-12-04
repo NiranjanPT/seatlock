@@ -12,6 +12,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
 import java.time.Duration;
 import java.util.UUID;
@@ -31,6 +32,12 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "Movies")
 public class MovieController {
 
+    /**
+     * Longest accepted text filter. Real titles, cities, genres and languages are far shorter; the limit keeps
+     * arbitrary client input out of database queries, logs and Redis keys.
+     */
+    static final int MAX_FILTER_LENGTH = 100;
+
     private final MovieService movies;
     private final ShowService shows;
     private final PosterService posters;
@@ -49,10 +56,10 @@ public class MovieController {
     @Operation(summary = "Search movies",
             description = "All filters are optional. city/date match movies with an upcoming show there/then.")
     public PageResponse<MovieSummaryResponse> search(
-            @RequestParam(required = false) String q,
-            @RequestParam(required = false) String city,
-            @RequestParam(required = false) String genre,
-            @RequestParam(required = false) String language,
+            @RequestParam(required = false) @Size(max = MAX_FILTER_LENGTH) String q,
+            @RequestParam(required = false) @Size(max = MAX_FILTER_LENGTH) String city,
+            @RequestParam(required = false) @Size(max = MAX_FILTER_LENGTH) String genre,
+            @RequestParam(required = false) @Size(max = MAX_FILTER_LENGTH) String language,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             @RequestParam(defaultValue = "0") @Min(0) @Max(10_000) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(50) int size) {
@@ -83,7 +90,7 @@ public class MovieController {
             description = "date defaults to today (cinema time zone); city is optional.")
     public MovieShowtimesResponse showtimes(
             @PathVariable UUID id,
-            @RequestParam(required = false) String city,
+            @RequestParam(required = false) @Size(max = MAX_FILTER_LENGTH) String city,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
         return shows.showtimes(id, city == null || city.isBlank() ? null : city.trim(), date);
     }

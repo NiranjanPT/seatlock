@@ -119,6 +119,24 @@ class MovieApiIT extends AbstractIntegrationTest {
         }
 
         @Test
+        void overlongTextFiltersReturn400() {
+            String tooLong = "x".repeat(101);
+
+            client.get().uri("/api/v1/movies?q={q}", tooLong)
+                    .exchange()
+                    .expectStatus().isBadRequest()
+                    .expectBody()
+                    .jsonPath("$.type").isEqualTo("urn:seatlock:problem:validation-failed")
+                    .jsonPath("$.errors.q").exists();
+            client.get().uri("/api/v1/movies/{id}/shows?city={c}", UUID.randomUUID(), tooLong)
+                    .exchange()
+                    .expectStatus().isBadRequest()
+                    .expectBody().jsonPath("$.errors.city").exists();
+            // 100 characters are still fine
+            client.get().uri("/api/v1/movies?city={c}", "x".repeat(100)).exchange().expectStatus().isOk();
+        }
+
+        @Test
         void pageSizeAbove50Returns400() {
             client.get().uri("/api/v1/movies?size=500")
                     .exchange()

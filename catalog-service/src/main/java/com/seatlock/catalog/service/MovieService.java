@@ -48,8 +48,13 @@ public class MovieService {
     /**
      * City and date filters look at shows: "showing in Pune" means it has an upcoming show in Pune, and "on 10 Dec"
      * means it has a show on that local date that has not started yet.
+     *
+     * <p>Only browsing is cached, not free-text title searches ({@code condition}). Browsing (city, genre, language,
+     * date, page) has few distinct combinations that many users repeat. Typed queries are a long tail that is rarely
+     * repeated, and anyone could send endless distinct ones: each would become a Redis key in the same Redis that holds
+     * booking's seat locks, which runs with {@code noeviction}.
      */
-    @Cacheable(cacheNames = CacheNames.MOVIES,
+    @Cacheable(cacheNames = CacheNames.MOVIES, condition = "#search.query() == null",
             key = "T(com.seatlock.catalog.service.CacheKeys).search(#search, #page, #size)")
     public PageResponse<MovieSummaryResponse> search(MovieSearch search, int page, int size) {
         Instant showsFrom = null;

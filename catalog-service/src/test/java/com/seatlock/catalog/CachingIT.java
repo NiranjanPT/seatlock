@@ -89,6 +89,19 @@ class CachingIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void titleSearchesAreNotCachedButBrowsingIs() {
+        String word = "Uncached" + unique();
+        String city = "City" + unique();
+
+        client.get().uri("/api/v1/movies?q={q}", word).exchange().expectStatus().isOk();
+        client.get().uri("/api/v1/movies?city={c}&genre=Drama", city).exchange().expectStatus().isOk();
+
+        assertThat(redis.keys("catalog::movies:v1::q=" + word.toLowerCase() + "*")).isEmpty();
+        assertThat(redis.hasKey("catalog::movies:v1::q=&city=" + city.toLowerCase()
+                + "&genre=Drama&language=&date=&page=0&size=20")).isTrue();
+    }
+
+    @Test
     void reschedulingEvictsShowDetailsAndBookingsSeatingInfo() {
         Venue venue = createVenue("City" + unique());
         MovieResponse movie = createMovie();
