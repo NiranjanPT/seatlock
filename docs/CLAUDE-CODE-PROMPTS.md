@@ -135,38 +135,52 @@ and walk the flow end to end; fix anything broken. Verify and commit.
 
 ## Day 2 — 5 Dec: Frontend + CI
 
+> **From P8 on, the system starts empty** (CLAUDE.md decision 10): nothing is pre-loaded in any environment, local
+> included. The only bootstrap data is the admin (`ADMIN_EMAIL`/`ADMIN_PASSWORD`). To try a page, create the
+> data through the admin API first (`docs/api.http` section "Admin setup", or `scripts/smoke.sh`), and from P11 on
+> through the admin UI. Tests create their own data through the API and clean it up.
+
 ### P8 · Frontend scaffold + auth (≈1 h)
 ```
 Create frontend/ with React + TypeScript + Vite per CLAUDE.md stack. Set up Tailwind, React Router, TanStack
 Query, Zustand auth store, Axios instance with JWT refresh interceptor (queue requests while refreshing),
-protected routes (USER/ADMIN), layout with navbar. Pages: Login, Register. Vitest + RTL tests for auth store and
-login form. Dev proxy /api and /ws to the gateway on :8080. npm run test and npm run build must pass. Commit.
+protected routes (USER/ADMIN), layout with navbar (the user's name comes from the access token's `name` claim,
+CLAUDE.md decision 5). Pages: Login, Register. Show API errors from their ProblemDetail, including `correlationId`.
+Vitest + RTL tests for auth store and login form. Dev proxy /api and /ws to the gateway on :8080. npm run test and
+npm run build must pass. Commit.
 ```
 
 ### P9 · Browse & details (≈1 h)
 ```
 Frontend pages: Home/Browse (filters city/genre/language/date, search, infinite scroll, poster images),
 Movie Details (info + show times grouped by theatre and date). Loading/empty/error states, responsive design.
-Tests for the filter logic. Commit.
+The system starts empty (decision 10), so the empty state ("no movies yet", and for admins a link to the admin
+area) is a first-class state, not an edge case. To see real pages, create data through the admin API first
+(docs/api.http "Admin setup"). Tests for the filter logic and the empty state. Commit.
 ```
 
 ### P10 · Seat selection, checkout, tickets (≈2 h) ⭐
 ```
 Frontend booking flow:
-- Seat Selection page: render seat grid from the layout (categories with colours, legend, prices), subscribe to
-  /topic/shows/{showId}/seats with @stomp/stompjs and update seats live; select seats → hold → 5-minute countdown;
-  on expiry release + toast.
+- Seat Selection page: render seat grid from GET /api/v1/shows/{showId}/seats (categories with colours, legend,
+  prices; the gateway routes /shows/*/seats and /shows/*/holds to booking, decision 1), subscribe to
+  /topic/shows/{showId}/seats with @stomp/stompjs and update seats live; select seats → POST
+  /api/v1/shows/{showId}/holds → 5-minute countdown driven by the hold's expiresAt (seat_hold, decision 2), not a
+  client-side timer; on expiry release + toast.
 - Checkout page: summary + "Pay (success)" / "Pay (simulate failure)" buttons to demonstrate the saga.
 - Confirmation page with ticket details and QR code (qrcode.react).
 - My Bookings page: upcoming/past, cancel button.
-Tests for the seat grid component and countdown hook. Commit.
+Test data: create a theatre, screen with layout, movie and show through the admin API (docs/api.http "Admin
+setup"); nothing is pre-loaded. Tests for the seat grid component and countdown hook. Commit.
 ```
 
 ### P11 · Admin area (≈1.5 h)
 ```
 Admin pages (ADMIN role only): manage movies (with poster upload via presigned URL), theatres, screens, shows;
 seat-layout builder (rows/cols grid, click to set category or gap, preview); analytics dashboard with Recharts
-(bookings per day line, revenue per show bar, occupancy % table). Tests for the layout builder. Commit.
+(bookings per day line, revenue per show bar, occupancy % table). The admin area is the only way data gets into a
+fresh system (decision 10): make the first-run order obvious (theatre → screen + seat layout → movie + poster →
+show with category prices), e.g. an empty-state checklist on the admin home. Tests for the layout builder. Commit.
 ```
 
 ### P12 · Containers (≈45 min)
@@ -174,8 +188,13 @@ seat-layout builder (rows/cols grid, click to set category or gap, preview); ana
 Add production Dockerfiles: one multi-stage Dockerfile per Spring service (Maven build stage with dependency
 caching → eclipse-temurin:25-jre runtime, non-root user, JVM container flags, HEALTHCHECK) and the frontend
 (node build → nginx:alpine with SPA routing and /api,/ws proxy config via env). Add docker-compose.app.yml that runs
-all 6 app containers against the infra compose. Add .dockerignore files. Verify the whole app runs with
-docker compose -f docker-compose.yml -f docker-compose.app.yml up --build and the full user flow works. Commit.
+all 6 app containers against the infra compose. Wiring per CLAUDE.md decisions: booking's CATALOG_URL points at
+catalog-service directly, not the gateway (decision 4); the same JWT_SECRET goes to gateway, auth, catalog and
+booking, which all validate tokens (decision 6); MinIO stays the image built from source, seatlock/minio:2025-10-15
+(decision 8); nothing is pre-loaded (decision 10), only the admin from ADMIN_EMAIL/ADMIN_PASSWORD in .env. Add
+.dockerignore files. Verify the whole app runs with docker compose -f docker-compose.yml -f docker-compose.app.yml up
+--build: starting from an empty system, the admin creates theatre/screen/layout/movie/show in the UI, then the full
+user flow works, and scripts/smoke.sh passes against it. Commit.
 ```
 
 ### P13 · Jenkins pipeline (≈2 h)
@@ -187,7 +206,9 @@ vars/mavenBuild.groovy, sonarScan.groovy, owaspScan.groovy, publishNexus.groovy,
 values-dev.yaml with yq, commit and push), notifySlack.groovy. Document each step in the README.
 In this repo add ci/settings.xml (Nexus mirror + servers from env NEXUS_USER/NEXUS_PASS) and a Jenkinsfile that
 uses @Library('seatlock-lib') and runs: checkout → backend build & tests (maven:3-eclipse-temurin-25 agent,
-Testcontainers via the Docker socket) → frontend lint/test/build (node:24 agent) → SonarQube + waitForQualityGate
+Testcontainers via the Docker socket; build seatlock/minio:2025-10-15 from infra/minio on the Docker host first if
+it is missing, because the catalog ITs use it and upstream MinIO images are not pullable, decision 8) → frontend
+lint/test/build (node:24 agent) → SonarQube + waitForQualityGate
 → OWASP Dependency-Check with nvd-api-key → publish JARs to Nexus → build/scan/push all 6 images → update gitops →
 input step for prod on main → Slack notification in post{}. Use parallel stages where it helps.
 Commit and push both repos, then help me debug the first Jenkins runs until the pipeline is green.
@@ -201,13 +222,19 @@ Commit and push both repos, then help me debug the first Jenkins runs until the 
 ```
 In ~/projects/seatlock-gitops create a Helm chart charts/seatlock: Deployments + Services for the 5 services and
 frontend, infra (PostgreSQL, Redis, Kafka) via Bitnami-free simple StatefulSets or official images,
-ConfigMaps, Secrets (placeholders, values from env), Ingress for seatlock.local (/ → frontend, /api and /ws →
+ConfigMaps, Secrets (placeholders, values from env: one JWT_SECRET shared by gateway, auth, catalog and booking,
+decision 6; ADMIN_EMAIL/ADMIN_PASSWORD for auth), MinIO from the self-built seatlock/minio:2025-10-15 image (load it
+into minikube or push it to ECR, decision 8), booking's CATALOG_URL = the catalog Service DNS name (decision 4),
+Ingress for seatlock.local (/ → frontend, /api and /ws →
 gateway with WebSocket annotations), HPA on booking-service, liveness/readiness probes on Actuator,
 ServiceMonitors for kube-prometheus-stack (release label "monitoring"). values.yaml + values-dev.yaml (minikube,
 images from ECR ap-southeast-2) + values-aws.yaml. Add an ECR image-pull secret refresh solution for minikube
 (CronJob or minikube registry-creds instructions). Create an ArgoCD Application manifest (auto-sync, self-heal)
-pointing at values-dev.yaml. Give me the exact commands to apply it, add seatlock.local to /etc/hosts and verify
-the full flow in the browser. Commit and push.
+pointing at values-dev.yaml. No data-loading Job and no "flush Redis" hook on deploy: cache names are versioned
+(decision 9) and every environment starts empty (decision 10). Give me the exact commands to apply it, add
+seatlock.local to /etc/hosts and verify the full flow in the browser, starting from the empty system (admin creates
+theatre/screen/layout/movie/show, then a user books), plus scripts/smoke.sh with BASE_URL=http://seatlock.local.
+Commit and push.
 ```
 
 ### P15 · Monitoring, logging, alerting (≈1.5 h)
@@ -229,13 +256,16 @@ In seatlock/infra create:
   Outputs: public IP, ssh command, kubeconfig instructions.
 - ansible/: inventory generated from Terraform output, roles common (updates, swap), k3s (install, kubeconfig
   copy), argocd (install ArgoCD + apply the Application with values-aws.yaml) or helm deploy.
-Then guide me: terraform init/plan/apply → ansible-playbook → verify app on http://<public-ip>.nip.io →
-screenshots → terraform destroy. Add a Jenkins stage "terraform plan" for PRs touching infra/. Commit.
+Then guide me: terraform init/plan/apply → ansible-playbook → verify app on http://<public-ip>.nip.io (empty
+system, decision 10: the admin creates the data in the UI, then scripts/smoke.sh with BASE_URL set; posters go to
+real S3 instead of MinIO) → screenshots → terraform destroy. Add a Jenkins stage "terraform plan" for PRs touching
+infra/. Commit.
 ```
 
 ### P17 · Secrets the industry way (≈45 min)
 ```
-Add External Secrets Operator: on AWS read DB password, JWT secret and Slack webhook from AWS Secrets Manager
+Add External Secrets Operator: on AWS read DB password, JWT secret (one value, delivered to gateway, auth, catalog
+and booking, decision 6), admin credentials and Slack webhook from AWS Secrets Manager
 (ap-southeast-2) via the EC2 instance profile; on minikube fall back to a local Kubernetes Secret. Update the
 chart and Terraform (secrets + IAM policy). Document it. Commit.
 ```
@@ -247,9 +277,13 @@ chart and Terraform (secrets + IAM policy). Document it. Commit.
 ### P18 · Load & E2E tests (≈1.5 h)
 ```
 Add tests/k6/: a browse scenario and a booking-rush scenario (many virtual users holding seats on one show) with
-thresholds (p95 < 500 ms, error rate < 1%), runnable via docker. Add frontend/e2e Playwright tests for
-register → book → confirm → cancel. Add an optional Jenkins stage "e2e-smoke" after deploy. Run them, and write
-the results (numbers!) into docs/results.md.
+thresholds (p95 < 500 ms, error rate < 1%), runnable via docker. The system starts empty (decision 10): k6
+setup() creates its own theatre, screen + layout, movie and show through the admin API and teardown() deletes them;
+it registers its own users, and respects the gateway rate limits (decision 7: booking writes 2/s per user, so many
+users, or raise RATE_LIMIT_* for the test environment only). Add frontend/e2e Playwright tests for the journey
+empty system → admin logs in and creates theatre/screen/layout/movie/show → user registers → book → confirm →
+cancel, deleting what they created afterwards. Add an optional Jenkins stage "e2e-smoke" after deploy. Run them,
+and write the results (numbers!) into docs/results.md.
 ```
 
 ### P19 · README & resume (≈1.5 h)
@@ -257,7 +291,8 @@ the results (numbers!) into docs/results.md.
 Rewrite README.md for recruiters: one-paragraph pitch, architecture diagram (Mermaid), tech stack badges, feature
 list, "How double-booking is prevented" section, CI/CD pipeline diagram, deployment section (minikube + AWS),
 monitoring section, test results from docs/results.md, screenshot placeholders (Jenkins stage view, SonarQube,
-ArgoCD tree, Grafana dashboard, app pages), local quick-start, and "Future work". Also produce 4 resume bullets
+ArgoCD tree, Grafana dashboard, app pages: create the data through the admin UI first, nothing is pre-loaded),
+local quick-start (admin credentials in .env, then the admin setup), and "Future work". Also produce 4 resume bullets
 using only the real measured numbers.
 ```
 
