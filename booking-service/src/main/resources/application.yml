@@ -129,6 +129,19 @@ seatlock:
     # Replication factor of the booking topics: 1 on the single local broker, 3 in a production cluster
     topic-replicas: ${KAFKA_TOPIC_REPLICAS:1}
 
+  redis:
+    # Circuit breaker for booking's Redis calls: seat locks and live-update publishes (RedisCircuitBreakerConfig).
+    # Opens when at least half of the last 10 calls (and at least 5) failed or took 1 s or more; then Redis is skipped
+    # for 10 s (holds use the database guard alone, live updates are dropped), and 2 trial calls decide whether to close.
+    circuit-breaker:
+      sliding-window-size: 10
+      minimum-number-of-calls: 5
+      failure-rate-threshold: 50
+      slow-call-duration-threshold: 1s
+      slow-call-rate-threshold: 50
+      wait-in-open-state: ${REDIS_BREAKER_WAIT:10s}
+      permitted-calls-in-half-open-state: 2
+
   analytics:
     # Calendar days of "revenue per day" are counted in this zone (where the theatres are)
     zone: ${ANALYTICS_ZONE:Asia/Kolkata}

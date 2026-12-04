@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -31,7 +32,8 @@ class SeatEventPublisherTest {
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     private final JsonMapper json = JsonMapper.builder().build();
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
-    private final SeatEventPublisher publisher = new SeatEventPublisher(redis, json, new LiveUpdateMetrics(registry));
+    private final SeatEventPublisher publisher = new SeatEventPublisher(redis, json, new LiveUpdateMetrics(registry),
+            new RedisGuard(CircuitBreaker.ofDefaults("redis")));
 
     private final UUID userId = UUID.randomUUID();
     private final SeatHold hold = new SeatHold(UUID.randomUUID(), userId, UUID.randomUUID(), List.of("A1", "A2"),

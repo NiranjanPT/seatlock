@@ -84,6 +84,18 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-kafka</artifactId>
         </dependency>
+        <!--
+          Circuit breaker around Redis (seat locks, live-update publishes): while Redis is down, calls fail at once
+          instead of each waiting for the 2 s timeout. Core + Micrometer binder (state and call metrics).
+        -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-micrometer</artifactId>
+        </dependency>
 
         <!-- Entity -> DTO mapping (processor configured in the parent POM) -->
         <dependency>

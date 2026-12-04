@@ -26,8 +26,8 @@ import tools.jackson.databind.json.JsonMapper;
  * otherwise pass an exception from an after-commit listener up to the caller.
  *
  * <p><b>Synchronous, on the committing thread:</b> keeps one request's events in order and is cheap (one Redis
- * PUBLISH). The cost is that a hung Redis adds up to its 2 s timeout to the request; a circuit breaker (P7) would skip
- * Redis quickly while it is down.
+ * PUBLISH). A hung Redis would add its 2 s timeout to the request, so the publish goes through {@link RedisGuard}: once
+ * the circuit breaker has opened, updates are skipped at once (logged and counted as failures).
  */
 @Component
 public class SeatEventPublisher {
@@ -40,17 +40,21 @@ public class SeatEventPublisher {
     private final StringRedisTemplate redis;
     private final JsonMapper jsonMapper;
     private final LiveUpdateMetrics metrics;
+    private final RedisGuard guard;
 
-    public SeatEventPublisher(StringRedisTemplate redis, JsonMapper jsonMapper, LiveUpdateMetrics metrics) {
+    public SeatEventPublisher(StringRedisTemplate redis, JsonMapper jsonMapper, LiveUpdateMetrics metrics,
+            RedisGuard guard) {
         this.redis = redis;
         this.jsonMapper = jsonMapper;
         this.metrics = metrics;
+        this.guard = guard;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onSeatStatusChanged(SeatStatusChanged event) {
         try {
-            redis.convertAndSend(CHANNEL, jsonMapper.writeValueAsString(SeatUpdateMessage.from(event)));
+            String message = jsonMapper.writeValueAsString(SeatUpdateMessage.from(event));
+            guard.run(() -> redis.convertAndSend(CHANNEL, message));
             metrics.seatEventPublished(event.type());
         } catch (RuntimeException e) {
             log.warn("Could not publish seat update {} {} of show {} (live clients miss it): {}", event.type(),

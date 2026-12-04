@@ -30,6 +30,9 @@ import org.springframework.stereotype.Component;
  * <p><b>Key format:</b> the show id is wrapped in literal braces, e.g. {@code seat:{0193...}:A7}. In Redis Cluster
  * that is a <em>hash tag</em>: only the part inside the braces decides the key's slot, so all seats of a show live in
  * one slot and a multi-key script over them is allowed. On a single Redis node the braces change nothing.
+ *
+ * <p><b>Circuit breaker:</b> both scripts run through {@link RedisGuard}. While Redis is failing, the breaker opens and
+ * these methods throw at once instead of waiting for the client timeout on every call.
  */
 @Component
 public class SeatLocks {
@@ -43,9 +46,11 @@ public class SeatLocks {
             RedisScript.of(new ClassPathResource("redis/release-seats.lua"), Long.class);
 
     private final StringRedisTemplate redis;
+    private final RedisGuard guard;
 
-    public SeatLocks(StringRedisTemplate redis) {
+    public SeatLocks(StringRedisTemplate redis, RedisGuard guard) {
         this.redis = redis;
+        this.guard = guard;
     }
 
     /** The lock key of one seat of a show. */
@@ -58,12 +63,12 @@ public class SeatLocks {
      *
      * @return the seats that are already locked by another hold (and nothing was locked), or an empty list if every
      *         seat is now locked for {@code holdId}
-     * @throws DataAccessException Redis is unreachable or timed out
+     * @throws DataAccessException Redis is unreachable, timed out, or skipped because its circuit breaker is open
      */
     public List<String> acquireAll(UUID showId, List<String> seatIds, UUID holdId, Duration ttl) {
         Map<String, String> seatByKey = keys(showId, seatIds);
-        List<String> takenKeys = redis.execute(ACQUIRE, List.copyOf(seatByKey.keySet()),
-                holdId.toString(), String.valueOf(ttl.toSeconds()));
+        List<String> takenKeys = guard.call(() -> redis.execute(ACQUIRE, List.copyOf(seatByKey.keySet()),
+                holdId.toString(), String.valueOf(ttl.toSeconds())));
         if (takenKeys == null) {
             return List.of();
         }
@@ -74,10 +79,11 @@ public class SeatLocks {
      * Deletes the seats' locks that still belong to {@code holdId}.
      *
      * @return how many locks were deleted
-     * @throws DataAccessException Redis is unreachable or timed out
+     * @throws DataAccessException Redis is unreachable, timed out, or skipped because its circuit breaker is open
      */
     public long releaseAll(UUID showId, List<String> seatIds, UUID holdId) {
-        Long released = redis.execute(RELEASE, List.copyOf(keys(showId, seatIds).keySet()), holdId.toString());
+        Long released = guard.call(() ->
+                redis.execute(RELEASE, List.copyOf(keys(showId, seatIds).keySet()), holdId.toString()));
         return released == null ? 0 : released;
     }
 

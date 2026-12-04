@@ -55,6 +55,9 @@
         <!-- HTTP stub server for tests (booking-service stubs catalog-service). The standalone jar shades Jetty and
              Jackson 2, so it cannot clash with Boot's versions. Latest stable; 4.x is still beta. -->
         <wiremock.version>3.13.2</wiremock.version>
+        <!-- Circuit breaker (booking → Redis). Core library only: its Spring Boot starter targets Boot 3. Same version as
+             the Spring Cloud CircuitBreaker train imports, pinned here so the choice is visible. -->
+        <resilience4j.version>2.4.0</resilience4j.version>
         <!-- lombok.version (1.18.48, Java 25 ready) and testcontainers.version come from Spring Boot -->
 
         <!-- JVM options for forked test JVMs. Empty here; a coverage agent (JaCoCo, P13) sets it and the test plugins
@@ -78,6 +81,15 @@
                 <groupId>software.amazon.awssdk</groupId>
                 <artifactId>bom</artifactId>
                 <version>${aws-sdk.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- Resilience4j BOM: circuitbreaker, micrometer and core on one version -->
+            <dependency>
+                <groupId>io.github.resilience4j</groupId>
+                <artifactId>resilience4j-bom</artifactId>
+                <version>${resilience4j.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
