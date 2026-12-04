@@ -116,6 +116,12 @@
             <artifactId>testcontainers-junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- Waiting for asynchronous outcomes (hold expiry) without fixed sleeps -->
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- catalog-service stand-in for ITs: a real HTTP server, so timeouts and header forwarding are tested for real -->
         <dependency>
             <groupId>org.wiremock</groupId>

@@ -224,4 +224,22 @@ class HoldApiIT extends AbstractIntegrationTest {
                 .exchange()
                 .expectStatus().isUnauthorized();
     }
+
+    @Test
+    void holdOutcomesAndActiveHoldsAreExposedToPrometheus() {
+        ShowSeatingInfo show = catalog.newShow();
+        hold(alice, show.showId(), "A1");
+        postHold(bob, show.showId(), "A1").expectStatus().isEqualTo(409);
+
+        String metrics = client.get().uri("/actuator/prometheus").exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class).returnResult().getResponseBody();
+
+        assertThat(metrics)
+                .containsPattern("seatlock_seat_holds_active\\{application=\"booking-service\"} [1-9]")
+                .contains("seatlock_hold_requests_total{application=\"booking-service\",outcome=\"held\"}")
+                .contains("seatlock_hold_requests_total{application=\"booking-service\",outcome=\"seats_unavailable\"}")
+                .contains("seatlock_holds_closed_total{application=\"booking-service\",reason=\"expired\"}")
+                .contains("seatlock_hold_redis_fallbacks_total");
+    }
 }

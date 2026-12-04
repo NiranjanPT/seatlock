@@ -39,14 +39,16 @@ public class HoldCloser {
     private final ShowSeatRepository showSeats;
     private final SeatLocks locks;
     private final TransactionTemplate transaction;
+    private final HoldMetrics metrics;
     private final Clock clock;
 
     public HoldCloser(SeatHoldRepository holds, ShowSeatRepository showSeats, SeatLocks locks,
-            TransactionTemplate transaction, Clock clock) {
+            TransactionTemplate transaction, HoldMetrics metrics, Clock clock) {
         this.holds = holds;
         this.showSeats = showSeats;
         this.locks = locks;
         this.transaction = transaction;
+        this.metrics = metrics;
         this.clock = clock;
     }
 
@@ -91,6 +93,7 @@ public class HoldCloser {
             return false;
         }
         locks.releaseQuietly(closed.getShowId(), closed.getSeatIds(), holdId);
+        metrics.holdClosed(outcome);
         log.info("Hold {} {} ({} seats of show {})", holdId, outcome.name().toLowerCase(), closed.getSeatIds().size(),
                 closed.getShowId());
         return true;

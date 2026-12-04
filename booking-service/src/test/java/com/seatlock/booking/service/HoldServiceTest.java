@@ -20,6 +20,7 @@ import com.seatlock.booking.repository.ShowSeatRepository;
 import com.seatlock.common.catalog.SeatCategory;
 import com.seatlock.common.catalog.SeatInfo;
 import com.seatlock.common.catalog.ShowSeatingInfo;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -50,6 +51,7 @@ class HoldServiceTest {
     private final HoldCloser closer = mock(HoldCloser.class);
     private final TransactionTemplate transaction = mock(TransactionTemplate.class);
 
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private HoldService service;
     private final UUID userId = UUID.randomUUID();
     private ShowSeatingInfo show;
@@ -58,8 +60,10 @@ class HoldServiceTest {
     void setUp() {
         BookingProperties properties = new BookingProperties(TTL, 3,
                 new BookingProperties.Sweeper(true, Duration.ofSeconds(10), 100));
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        HoldMetrics metrics = new HoldMetrics(registry, holds, clock);
         service = new HoldService(catalog, seatInitializer, holds, showSeats, locks, closer, transaction, properties,
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                metrics, clock);
 
         show = new ShowSeatingInfo(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 NOW.plus(Duration.ofDays(1)), NOW.plus(Duration.ofDays(1)).plus(Duration.ofHours(2)),
@@ -102,6 +106,7 @@ class HoldServiceTest {
                         e -> assertThat(e.seatIds()).containsExactly("A2"));
         verifyNoInteractions(transaction);
         verify(holds, never()).save(any());
+        assertThat(counter("seatlock.hold.requests", "outcome", "seats_unavailable")).isEqualTo(1);
     }
 
     @Test
@@ -126,6 +131,8 @@ class HoldServiceTest {
         SeatHold hold = service.hold(userId, show.showId(), List.of("A1"));
 
         assertThat(hold.getSeatIds()).containsExactly("A1");
+        assertThat(counter("seatlock.hold.redis.fallbacks")).isEqualTo(1);
+        assertThat(counter("seatlock.hold.requests", "outcome", "held")).isEqualTo(1);
     }
 
     @Test
@@ -188,5 +195,9 @@ class HoldServiceTest {
         assertThatThrownBy(() -> service.release(userId, UUID.randomUUID(), theirs.getId()))
                 .isInstanceOf(ResourceNotFoundException.class);
         verifyNoInteractions(closer);
+    }
+
+    private double counter(String name, String... tags) {
+        return registry.get(name).tags(tags).counter().count();
     }
 }

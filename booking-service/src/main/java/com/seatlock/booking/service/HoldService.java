@@ -63,11 +63,12 @@ public class HoldService {
     private final HoldCloser closer;
     private final TransactionTemplate transaction;
     private final BookingProperties properties;
+    private final HoldMetrics metrics;
     private final Clock clock;
 
     public HoldService(CatalogClient catalog, ShowSeatInitializer seatInitializer, SeatHoldRepository holds,
             ShowSeatRepository showSeats, SeatLocks locks, HoldCloser closer, TransactionTemplate transaction,
-            BookingProperties properties, Clock clock) {
+            BookingProperties properties, HoldMetrics metrics, Clock clock) {
         this.catalog = catalog;
         this.seatInitializer = seatInitializer;
         this.holds = holds;
@@ -76,6 +77,7 @@ public class HoldService {
         this.closer = closer;
         this.transaction = transaction;
         this.properties = properties;
+        this.metrics = metrics;
         this.clock = clock;
     }
 
@@ -89,6 +91,26 @@ public class HoldService {
      * @throws SeatsUnavailableException  some seats are taken; lists them (409)
      */
     public SeatHold hold(UUID userId, UUID showId, List<String> requestedSeatIds) {
+        try {
+            SeatHold hold = placeHold(userId, showId, requestedSeatIds);
+            metrics.holdRequest(HoldMetrics.Outcome.HELD);
+            return hold;
+        } catch (SeatsUnavailableException e) {
+            metrics.holdRequest(HoldMetrics.Outcome.SEATS_UNAVAILABLE);
+            throw e;
+        } catch (ActiveHoldExistsException e) {
+            metrics.holdRequest(HoldMetrics.Outcome.ACTIVE_HOLD_EXISTS);
+            throw e;
+        } catch (BookingException e) {
+            metrics.holdRequest(HoldMetrics.Outcome.REJECTED);
+            throw e;
+        } catch (RuntimeException e) {
+            metrics.holdRequest(HoldMetrics.Outcome.ERROR);
+            throw e;
+        }
+    }
+
+    private SeatHold placeHold(UUID userId, UUID showId, List<String> requestedSeatIds) {
         checkSeatCount(requestedSeatIds);
         ShowSeatingInfo seating = catalog.getSeating(showId);
         if (!seating.startTime().isAfter(clock.instant())) {
@@ -209,6 +231,7 @@ public class HoldService {
         } catch (DataAccessException e) {
             log.warn("Redis unavailable; holding seats {} of show {} with the database check only: {}", seatIds,
                     showId, e.getMessage());
+            metrics.redisFallback();
             return;
         }
         if (!taken.isEmpty()) {
