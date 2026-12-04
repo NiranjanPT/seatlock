@@ -23,7 +23,8 @@ public interface ScreenRepository extends JpaRepository<Screen, UUID> {
     /**
      * {@code SELECT ... FOR UPDATE} on the screen row. Replacing a layout and scheduling a show on the same screen
      * both take this lock first, so they run one after the other: a show can never be created against a layout that
-     * is being swapped out underneath it.
+     * is being swapped out underneath it. The wait is bounded by PostgreSQL's {@code lock_timeout} (set on every
+     * pooled connection, application.yml); past it the call fails with a {@code PessimisticLockingFailureException}.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from Screen s join fetch s.theatre where s.id = :id")

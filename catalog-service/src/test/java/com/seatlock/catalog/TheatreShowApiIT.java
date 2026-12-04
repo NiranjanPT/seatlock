@@ -13,12 +13,15 @@ import com.seatlock.catalog.api.dto.TheatreResponse;
 import com.seatlock.common.catalog.SeatCategory;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,12 +29,17 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Theatres, screens, the seat-layout builder and show scheduling, with their business rules. */
 class TheatreShowApiIT extends AbstractIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Nested
     class Theatres {
@@ -277,6 +285,45 @@ class TheatreShowApiIT extends AbstractIntegrationTest {
                     .exchange()
                     .expectStatus().isEqualTo(409)
                     .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:show-started");
+        }
+
+        /** A stuck transaction holding the screen row makes scheduling fail fast with 409, not hang. */
+        @Test
+        void aScreenLockedByAnotherTransactionGives409AfterTheLockTimeout() throws Exception {
+            Venue venue = createVenue("City" + unique());
+            UUID movieId = createMovie().id();
+            CountDownLatch locked = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            TransactionTemplate tx = new TransactionTemplate(transactionManager);
+            Thread holder = Thread.ofVirtual().start(() -> tx.executeWithoutResult(status -> {
+                jdbc.queryForList("select id from screens where id = ? for update", venue.screen().id());
+                locked.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            try {
+                assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+                long start = System.nanoTime();
+
+                client.post().uri("/api/v1/shows")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(new ShowRequest(movieId, venue.screen().id(), localTime(2, 10), ALL_PRICES))
+                        .exchange()
+                        .expectStatus().isEqualTo(409)
+                        .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:concurrent-update");
+
+                assertThat(Duration.ofNanos(System.nanoTime() - start)).as("gave up after lock_timeout (3 s)")
+                        .isBetween(Duration.ofSeconds(2), Duration.ofSeconds(10));
+            } finally {
+                release.countDown();
+                holder.join();
+            }
+            // Once the lock is gone, the same request works
+            createShow(movieId, venue.screen().id(), localTime(2, 10));
         }
 
         @Test

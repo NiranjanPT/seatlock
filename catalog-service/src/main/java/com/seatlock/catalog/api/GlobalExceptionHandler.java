@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -61,6 +62,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ProblemDetail handleStaleUpdate(OptimisticLockingFailureException ex, HttpServletRequest request) {
         return problem(HttpStatus.CONFLICT, CONCURRENT_UPDATE, "Concurrent update",
                 "The resource was changed by another request. Reload it and try again.", request);
+    }
+
+    /**
+     * Waited longer than {@code lock_timeout} for a row lock (another admin is scheduling on, or re-laying-out, the same
+     * screen) or lost a deadlock. Nothing was changed; the client can simply retry.
+     */
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    ProblemDetail handleLockFailure(PessimisticLockingFailureException ex, HttpServletRequest request) {
+        log.info("Lock not acquired on {} {}: {}", request.getMethod(), request.getRequestURI(),
+                ex.getMostSpecificCause().getMessage());
+        return problem(HttpStatus.CONFLICT, CONCURRENT_UPDATE, "Concurrent update",
+                "Another request was changing the same screen. Please try again.", request);
     }
 
     /**

@@ -19,6 +19,12 @@ spring:
     username: ${DB_USERNAME:seatlock}
     # A secret: no default. Locally it comes from .env (see README "Run a service locally").
     password: ${DB_PASSWORD:}
+    hikari:
+      # Never wait for a row lock for ever: scheduling a show and replacing a layout lock the screen row
+      # (SELECT ... FOR UPDATE), and behind a stuck transaction they would hang until the client gave up. PostgreSQL
+      # has no "FOR UPDATE WAIT n", its lock_timeout setting is the standard way. After it the statement fails, which
+      # the API answers with 409 concurrent-update ("try again").
+      connection-init-sql: "SET lock_timeout = '${DB_LOCK_TIMEOUT:3s}'"
   jpa:
     # Never keep the DB session open while the view renders: every query happens inside the service layer.
     open-in-view: false
