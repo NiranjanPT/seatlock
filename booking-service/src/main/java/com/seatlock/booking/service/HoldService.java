@@ -4,6 +4,7 @@ import com.seatlock.booking.client.CatalogClient;
 import com.seatlock.booking.config.BookingProperties;
 import com.seatlock.booking.domain.HoldStatus;
 import com.seatlock.booking.domain.SeatHold;
+import com.seatlock.booking.domain.SeatStatusChanged;
 import com.seatlock.booking.domain.ShowSeat;
 import com.seatlock.booking.repository.SeatHoldRepository;
 import com.seatlock.booking.repository.ShowSeatRepository;
@@ -25,6 +26,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -64,11 +66,12 @@ public class HoldService {
     private final TransactionTemplate transaction;
     private final BookingProperties properties;
     private final HoldMetrics metrics;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public HoldService(CatalogClient catalog, ShowSeatInitializer seatInitializer, SeatHoldRepository holds,
             ShowSeatRepository showSeats, SeatLocks locks, HoldCloser closer, TransactionTemplate transaction,
-            BookingProperties properties, HoldMetrics metrics, Clock clock) {
+            BookingProperties properties, HoldMetrics metrics, ApplicationEventPublisher events, Clock clock) {
         this.catalog = catalog;
         this.seatInitializer = seatInitializer;
         this.holds = holds;
@@ -78,6 +81,7 @@ public class HoldService {
         this.transaction = transaction;
         this.properties = properties;
         this.metrics = metrics;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -263,6 +267,8 @@ public class HoldService {
                     unavailable, showId);
             throw new SeatsUnavailableException(unavailable);
         }
+        // Live update; SeatEventPublisher sends it only once this transaction has committed
+        events.publishEvent(SeatStatusChanged.held(hold, now));
         return hold;
     }
 

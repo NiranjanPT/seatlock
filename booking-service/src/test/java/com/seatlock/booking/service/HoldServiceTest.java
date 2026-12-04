@@ -14,7 +14,9 @@ import static org.mockito.Mockito.when;
 import com.seatlock.booking.client.CatalogClient;
 import com.seatlock.booking.config.BookingProperties;
 import com.seatlock.booking.domain.HoldStatus;
+import com.seatlock.booking.domain.SeatEventType;
 import com.seatlock.booking.domain.SeatHold;
+import com.seatlock.booking.domain.SeatStatusChanged;
 import com.seatlock.booking.repository.SeatHoldRepository;
 import com.seatlock.booking.repository.ShowSeatRepository;
 import com.seatlock.common.catalog.SeatCategory;
@@ -33,6 +35,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -50,6 +53,7 @@ class HoldServiceTest {
     private final SeatLocks locks = mock(SeatLocks.class);
     private final HoldCloser closer = mock(HoldCloser.class);
     private final TransactionTemplate transaction = mock(TransactionTemplate.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
 
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private HoldService service;
@@ -63,7 +67,7 @@ class HoldServiceTest {
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         HoldMetrics metrics = new HoldMetrics(registry, holds, clock);
         service = new HoldService(catalog, seatInitializer, holds, showSeats, locks, closer, transaction, properties,
-                metrics, clock);
+                metrics, events, clock);
 
         show = new ShowSeatingInfo(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
                 NOW.plus(Duration.ofDays(1)), NOW.plus(Duration.ofDays(1)).plus(Duration.ofHours(2)),
@@ -95,6 +99,17 @@ class HoldServiceTest {
         // The Redis lock value is the hold's id
         verify(locks).acquireAll(show.showId(), List.of("A1", "B1"), hold.getId(), TTL);
         verify(seatInitializer).ensureSeats(show);
+        // The live update, published inside the transaction (sent after commit by SeatEventPublisher)
+        ArgumentCaptor<SeatStatusChanged> event = ArgumentCaptor.forClass(SeatStatusChanged.class);
+        verify(events).publishEvent(event.capture());
+        assertThat(event.getValue()).satisfies(e -> {
+            assertThat(e.type()).isEqualTo(SeatEventType.HELD);
+            assertThat(e.showId()).isEqualTo(show.showId());
+            assertThat(e.seatIds()).containsExactly("A1", "B1");
+            assertThat(e.holdId()).isEqualTo(hold.getId());
+            assertThat(e.heldUntil()).isEqualTo(NOW.plus(TTL));
+            assertThat(e.occurredAt()).isEqualTo(NOW);
+        });
     }
 
     @Test
@@ -104,7 +119,7 @@ class HoldServiceTest {
         assertThatThrownBy(() -> service.hold(userId, show.showId(), List.of("A1", "A2")))
                 .isInstanceOfSatisfying(SeatsUnavailableException.class,
                         e -> assertThat(e.seatIds()).containsExactly("A2"));
-        verifyNoInteractions(transaction);
+        verifyNoInteractions(transaction, events);
         verify(holds, never()).save(any());
         assertThat(counter("seatlock.hold.requests", "outcome", "seats_unavailable")).isEqualTo(1);
     }
@@ -120,6 +135,8 @@ class HoldServiceTest {
         ArgumentCaptor<UUID> lockedFor = ArgumentCaptor.forClass(UUID.class);
         verify(locks).acquireAll(any(), anyList(), lockedFor.capture(), any());
         verify(locks).releaseQuietly(show.showId(), List.of("A1", "A2"), lockedFor.getValue());
+        // Thrown before anything is announced (and the rollback would discard an announcement anyway)
+        verifyNoInteractions(events);
     }
 
     @Test

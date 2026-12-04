@@ -2,12 +2,16 @@ package com.seatlock.booking.service;
 
 import com.seatlock.booking.domain.HoldStatus;
 import com.seatlock.booking.domain.SeatHold;
+import com.seatlock.booking.domain.SeatStatusChanged;
 import com.seatlock.booking.repository.SeatHoldRepository;
 import com.seatlock.booking.repository.ShowSeatRepository;
 import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -17,7 +21,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * release endpoint, the sweeper and the "user's own stale hold" path of {@link HoldService}, so all three behave the
  * same way.
  *
- * <p>Order: first the database, in one transaction (hold status + seats), then, after the commit, the Redis locks.
+ * <p>Order: first the database, in one transaction (hold status + seats), then, after the commit, the Redis locks and
+ * the live update (RELEASED/EXPIRED) for the seats that were freed.
  * If the process dies between the two, the locks still expire at the end of their TTL; the database is already right.
  *
  * <p><b>Safe under races</b> (user releases while the sweeper on another replica expires, or P5 converts):
@@ -40,15 +45,17 @@ public class HoldCloser {
     private final SeatLocks locks;
     private final TransactionTemplate transaction;
     private final HoldMetrics metrics;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public HoldCloser(SeatHoldRepository holds, ShowSeatRepository showSeats, SeatLocks locks,
-            TransactionTemplate transaction, HoldMetrics metrics, Clock clock) {
+            TransactionTemplate transaction, HoldMetrics metrics, ApplicationEventPublisher events, Clock clock) {
         this.holds = holds;
         this.showSeats = showSeats;
         this.locks = locks;
         this.transaction = transaction;
         this.metrics = metrics;
+        this.events = events;
         this.clock = clock;
     }
 
@@ -82,7 +89,8 @@ public class HoldCloser {
                 }
                 // Flush now: UPDATE seat_holds ... WHERE id = ? AND version = ? fails here if we lost a race
                 holds.saveAndFlush(hold);
-                showSeats.releaseSeats(holdId);
+                List<String> freed = showSeats.releaseSeats(holdId);
+                announce(hold, freed, outcome);
                 return hold;
             });
         } catch (OptimisticLockingFailureException e) {
@@ -97,5 +105,21 @@ public class HoldCloser {
         log.info("Hold {} {} ({} seats of show {})", holdId, outcome.name().toLowerCase(), closed.getSeatIds().size(),
                 closed.getShowId());
         return true;
+    }
+
+    /**
+     * Live update for the seats that really became AVAILABLE (in layout order). Seats a newer hold already took over
+     * are not mentioned: for them nothing changed. Published inside the transaction, sent only after it commits
+     * ({@link SeatEventPublisher}).
+     */
+    private void announce(SeatHold hold, List<String> freed, HoldStatus outcome) {
+        if (freed.isEmpty()) {
+            return;
+        }
+        List<String> inLayoutOrder = hold.getSeatIds().stream().filter(freed::contains).toList();
+        Instant now = clock.instant();
+        events.publishEvent(outcome == HoldStatus.EXPIRED
+                ? SeatStatusChanged.expired(hold, inLayoutOrder, now)
+                : SeatStatusChanged.released(hold, inLayoutOrder, now));
     }
 }

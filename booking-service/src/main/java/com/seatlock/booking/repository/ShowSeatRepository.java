@@ -9,6 +9,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Seat state per show. State changes are <b>conditional SQL updates</b>: they only touch rows that are still in the
@@ -56,15 +58,24 @@ public interface ShowSeatRepository extends JpaRepository<ShowSeat, UUID> {
      * Frees the seats still held by {@code holdId}. Seats that a newer hold has already taken over carry that hold's
      * id, so they are left alone.
      *
-     * @return how many seats were freed
+     * <p>{@code RETURNING seat_id} reports exactly which seats this statement freed, in the same atomic step, so the
+     * live update names only those (after a takeover, not the seat the new hold now has). A separate SELECT before or
+     * after could race with a concurrent takeover.
+     *
+     * <p>Not {@code @Modifying}: that would expect a row count, while this statement returns rows, which Spring Data
+     * reads like a query result. {@code MANDATORY}: it must join the caller's transaction (the hold's status change),
+     * never run on its own; it also overrides the read-only default Spring Data gives query methods.
+     *
+     * @return the freed seat ids, in no particular order; empty if none were still held
      */
-    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Transactional(propagation = Propagation.MANDATORY)
     @Query(nativeQuery = true, value = """
             UPDATE show_seats
                SET status = 'AVAILABLE', hold_id = NULL, held_by = NULL, hold_expires_at = NULL,
                    version = version + 1
              WHERE hold_id = :holdId
                AND status = 'HELD'
+            RETURNING seat_id
             """)
-    int releaseSeats(@Param("holdId") UUID holdId);
+    List<String> releaseSeats(@Param("holdId") UUID holdId);
 }
