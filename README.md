@@ -4,7 +4,46 @@ Distributed movie/event ticket booking platform: Spring Boot microservices, Reac
 Kubernetes and AWS. Users pick seats on a live seat map, hold them for 5 minutes and check out. The system
 guarantees a seat can never be sold twice, even under heavy concurrent load.
 
-> 🚧 Work in progress. This README is a skeleton and will be completed as features land.
+## Backend complete (P0–P7)
+
+The five backend services are done, tested (about 550 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
+Mailpit) and operable. The React frontend, CI/CD and deployment follow (P8+).
+
+```
+client ──► gateway :8080  JWT check, rate limits (Redis), CORS, security headers, correlation ids, Swagger UI
+             ├─► auth-service :8081         users, login, rotating refresh tokens          (PostgreSQL authdb)
+             ├─► catalog-service :8082      movies, theatres, seat layouts, shows, posters (catalogdb, Redis cache, S3/MinIO)
+             └─► booking-service :8083      seat holds (Redis lock + DB guard), checkout saga, live seats (STOMP)
+                   ├─REST (internal)──► catalog-service
+                   └─outbox → Kafka ──► notification-service :8084 ──SMTP──► Mailpit
+```
+
+- **No double booking:** an atomic Redis lock per seat, plus a conditional database update with optimistic locking.
+  The 100-thread race test gets exactly 1 success.
+- **Checkout saga:** hold → mock payment → confirm, or compensate. Idempotency keys; a transactional outbox to Kafka;
+  emails with retries and a dead-letter topic.
+- **Operable:**
+  - JSON logs (`LOG_FORMAT=json`).
+  - One correlation id across gateway → services → Kafka.
+  - Liveness/readiness probes, graceful shutdown.
+  - Prometheus metrics, and a Redis circuit breaker.
+- **The system starts empty:** only the bootstrap admin exists. The admin creates theatre → screen → movie → show.
+
+**Run it locally (3 commands)**, with JDK 25, Docker and GNU Make:
+
+```bash
+make infra-up    # PostgreSQL, Redis, Kafka, Mailpit, MinIO (creates .env from .env.example the first time)
+make build       # package the five services
+make run         # start them (logs in .run/logs; `make stop` to stop)
+```
+
+Then:
+- **API explorer:** http://localhost:8080/swagger-ui.html (auth, catalog and booking in one Swagger UI; "Authorize"
+  with an access token).
+- **Walkthrough:** [`docs/api.http`](docs/api.http), for VS Code REST Client. Admin setup (theatre, screen + layout,
+  movie + poster, show), then the user flow (register → book → cancel), analytics and tokens.
+- **End-to-end check:** `make smoke` ([`scripts/smoke.sh`](scripts/smoke.sh)). It creates its own data, books and
+  cancels, then cleans up; exit code 0 means everything passed.
 
 ## Architecture
 
@@ -75,8 +114,20 @@ set -a; . ./.env; set +a
 from `ADMIN_EMAIL`/`ADMIN_PASSWORD`. Log in as the admin and create the catalog in this order: theatre → screen + seat
 layout → movie + poster → show (with category prices). The "Admin setup" section of `docs/api.http` does exactly that.
 
+All services together: `make run` / `make stop` / `make status` (`scripts/run-local.sh`). It runs the built JARs, with
+logs in `.run/logs/<service>.log`.
+
+**Logs:** plain text locally, `LOG_FORMAT=json` for one JSON object per line. The fields are `timestamp`, `level`,
+`service`, `correlationId`, `logger`, `message` and `exception`; the format comes from the shared files
+`common/src/main/resources/seatlock-logging-*.yml`. Find one request everywhere:
+`jq -cR 'fromjson? | select(.correlationId=="<id>")' .run/logs/*.log`.
+
+**API docs:** the gateway's http://localhost:8080/swagger-ui.html lists all three APIs. Each service also serves its
+own (below). `SPRINGDOC_ENABLED=false` (AWS) turns the docs, the UI and the gateway's `/api-docs/*` routes off.
+
 | Service | Swagger UI | OpenAPI JSON |
 |---|---|---|
+| gateway (all three) | http://localhost:8080/swagger-ui.html | http://localhost:8080/api-docs/{auth,catalog,booking} |
 | auth-service | http://localhost:8081/swagger-ui.html | http://localhost:8081/v3/api-docs |
 | catalog-service | http://localhost:8082/swagger-ui.html | http://localhost:8082/v3/api-docs |
 | booking-service | http://localhost:8083/swagger-ui.html | http://localhost:8083/v3/api-docs |
@@ -88,8 +139,12 @@ catalog-service also reads `REDIS_HOST`/`REDIS_PORT` (default `localhost:6379`),
 booking-service also reads `REDIS_HOST`/`REDIS_PORT`, `CATALOG_URL` (default `http://localhost:8082`, catalog-service
 directly, not the gateway), `HOLD_TTL` (`5m`), `MAX_SEATS_PER_HOLD` (`10`), `CATALOG_CACHE_TTL` (`60s`),
 `KAFKA_BOOTSTRAP_SERVERS` (`localhost:9092`), `CANCEL_CUTOFF` (`2h`), `PAYMENT_SIMULATION_ENABLED` (`true`),
-`PAYMENT_MOCK_LATENCY` (`300ms`), `OUTBOX_RELAY_INTERVAL` (`500ms`), `KAFKA_TOPIC_REPLICAS` (`1`) and
-`ANALYTICS_ZONE` (`Asia/Kolkata`).
+`PAYMENT_MOCK_LATENCY` (`300ms`), `OUTBOX_RELAY_INTERVAL` (`500ms`), `KAFKA_TOPIC_REPLICAS` (`1`),
+`ANALYTICS_ZONE` (`Asia/Kolkata`) and `REDIS_BREAKER_WAIT` (`10s`): how long the Redis circuit breaker skips Redis
+once it has opened. The other settings are under `seatlock.redis.circuit-breaker.*`.
+
+Every service reads `LOG_FORMAT` (`plain`; `json` in containers) and, except notification, `SPRINGDOC_ENABLED`
+(`true`).
 
 notification-service (`./mvnw -pl notification-service spring-boot:run`) reads `KAFKA_BOOTSTRAP_SERVERS`,
 `REDIS_HOST`/`REDIS_PORT`, `MAIL_HOST`/`MAIL_PORT` (default `localhost:1025`, Mailpit; the inbox is at
@@ -108,6 +163,7 @@ service's internal API:
 | `/api/v1/bookings/**`, `/api/v1/analytics/**` | booking | yes |
 | `/api/v1/movies/**`, `/api/v1/theatres/**`, `/api/v1/shows/**`, `/api/v1/admin/**` | catalog | GET/HEAD: no; writes: yes |
 | `/ws` (WebSocket upgrade) | booking | checked by booking at STOMP `CONNECT` |
+| `/api-docs/auth`, `/api-docs/catalog`, `/api-docs/booking` | the service's `/v3/api-docs` (only while `SPRINGDOC_ENABLED`) | no |
 | `/internal/**` | never routed | 404 |
 
 - **JWT:** validated at the gateway with the shared `JWT_SECRET` (401 ProblemDetail when missing or invalid). The
@@ -117,8 +173,8 @@ service's internal API:
   `POST` login/register 10/min per IP; `POST` holds and checkout 2/s per user. Over the limit → 429 ProblemDetail
   with `Retry-After`; `X-RateLimit-Remaining` on every response.
 - **CORS** for `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`, keep it equal to booking's
-  `WS_ALLOWED_ORIGINS`). Request bodies are limited to 1 MB (413). Responses carry `X-Content-Type-Options`,
-  `X-Frame-Options` and friends.
+  `WS_ALLOWED_ORIGINS`). Request bodies are limited to 1 MB (413). Every response, including the gateway's own
+  401/404/413/429/503/504, carries `X-Content-Type-Options`, `X-Frame-Options`, a CSP and friends.
 - **Errors** are `application/problem+json`: a backend that is down → 503, one that is too slow → 504.
 - **`X-Correlation-Id`:** kept if the client sends a valid one, otherwise generated, then forwarded, returned and
   logged.

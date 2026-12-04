@@ -1164,3 +1164,203 @@ client ──► :8080 gateway (Spring Cloud Gateway, WebFlux/Netty)
   profile with higher `RATE_LIMIT_BOOKING_*` limits), or it measures 429s instead of throughput.
 - **Later:** RS256 + JWKS so verifiers cannot mint tokens; per-account login lockout in auth as a second
   brute-force layer.
+
+## P7 – Polish & operability
+
+### Why, for interviews
+
+**Structured JSON logs**
+- **What:** `LOG_FORMAT=json` (containers) makes every service write one JSON object per line. The fields are
+  `timestamp`, `level`, `service`, `correlationId`, `logger`, `message` and `exception`. Plain text with
+  `[service,correlationId]` stays the local default.
+- **Why JSON:** a log pipeline (Loki/Promtail, ELK, CloudWatch) can then index and filter fields instead of
+  regex-parsing text, e.g. `{service="booking-service"} | json | correlationId="…"`. Multi-line stack traces become
+  one `exception` field, so they are not split into many "log lines" by the shipper.
+- **How:** Spring Boot's built-in structured logging, no extra library:
+  - `logging.structured.format.console=logstash`;
+  - `logging.structured.json.rename/exclude/add` trim it to the agreed fields (e.g. `logger_name → logger`, add
+    `service`, drop thread and markers);
+  - stack traces bounded (root cause first, 20 causes deep).
+- **One definition for five services:** two YAML files in `common` (`seatlock-logging-plain.yml`, `-json.yml`). Each
+  service imports `classpath:seatlock-logging-${LOG_FORMAT:plain}.yml`.
+  - It is only a resource file, so `common` still has no Spring code.
+  - A typo in `LOG_FORMAT` fails startup instead of silently logging a format the pipeline cannot parse.
+- **No personal data in logs:**
+  - Only the message, the MDC (only `correlationId`) and key-value pairs reach the output.
+  - No code logs emails, names or tokens. The admin seeder now logs the user id, not the email.
+  - Access logs print the path without the query string.
+  - Tests check the captured output (`StructuredLoggingIT`, `NotificationIT`), and the manual run grepped all five
+    logs for the smoke email, name and `eyJ` (JWT prefix): 0 hits.
+- **Gotcha found by the manual run:** JDK 25 prints a "restricted method" WARNING to stderr when Netty loads its
+  native library (JEP 472). That bypasses logging and broke "every line is JSON" in the gateway. Fixed with
+  `Enable-Native-Access: ALL-UNNAMED` in the gateway jar's manifest: no JVM flag to remember in Dockerfiles or Helm.
+
+**Correlation IDs end to end**
+```
+client ─X-Correlation-Id?─► gateway: keep if [A-Za-z0-9._-]{1,100}, else UUID; Reactor Context → MDC; access log
+   └─► booking (servlet filter → MDC, access log) ─RestClient + header─► catalog (filter → MDC, access log)
+         └─► outbox row (id stored) ─relay: Kafka record header─► notification (header → MDC)
+```
+- **Why:** one user action crosses four processes and a message broker. With the same id in every line,
+  "what happened to checkout X" is one query instead of timestamp guessing across logs.
+- **Servlet vs reactive:**
+  - In servlet services one thread serves one request, so a `ThreadLocal` MDC set by a filter works.
+  - In the reactive gateway a request hops between Netty threads, so the id lives in the Reactor Context.
+  - Micrometer context-propagation copies it into the MDC around each operator; a ThreadLocal would leak between
+    requests.
+- **Across Kafka:**
+  - The id is stored with the outbox event, sent as a record header, and put into the MDC by the consumer.
+  - It survives the asynchronous hop, even when the event is relayed seconds later by another thread or replica.
+- **One validation rule** (`CorrelationIds.sanitize` in `common`) for the HTTP header and the Kafka header. A client
+  cannot inject fake log lines (newlines), break JSON (quotes), or send huge values. The Kafka header was not
+  validated before P7.
+- **Access-log line per request** (path only, `/actuator` skipped): without it, a request that succeeds silently
+  leaves no trace in a service's log. Catalog's internal call was invisible before.
+- **Proof:** one smoke checkout's id appeared in the gateway (access log), booking (saga steps), catalog (the
+  internal call) and notification (email sent) logs.
+
+**Liveness vs readiness**
+- **Liveness = "is this JVM broken beyond repair?"** If it fails, Kubernetes kills and restarts the container. It
+  contains only `livenessState`, never the DB, Redis or Kafka. If PostgreSQL is down, restarting every pod does not
+  fix PostgreSQL; it only adds restart storms and cold starts on top of the outage.
+- **Readiness = "should this pod get traffic right now?"** If it fails, the pod is only removed from the Service's
+  endpoints until it recovers. It contains the dependencies the service **cannot work without**:
+
+  | Service | Readiness |
+  |---|---|
+  | auth | `db` |
+  | catalog | `db` |
+  | booking | `db` |
+  | notification | `kafka` + `redis` |
+  | gateway | its own state only |
+
+- **Why not every dependency:** catalog's Redis is a cache (errors fall through to PostgreSQL); booking has a
+  DB-only hold path and an outbox for Kafka; the gateway's limiter fails open.
+  - Putting those in readiness would turn a Redis blip into *all pods unready*, a full outage, while the pods could
+    still serve.
+  - Never put another service in readiness: one slow service would cascade into all of them.
+  - Those dependencies still show in the overall `/actuator/health` (dashboards, debugging).
+- **Kafka health:** Spring Boot has no Kafka indicator, so notification has one: a `describeCluster` with a 2 s
+  timeout on a long-lived `AdminClient`.
+- **Graceful shutdown (P0, verified in P7):** `server.shutdown=graceful` + 20 s per phase.
+  - On SIGTERM a service stops accepting requests, lets in-flight ones finish, then stops the Kafka listeners and
+    schedulers.
+  - In K8s, readiness goes DOWN on shutdown, so the endpoint is removed while requests drain.
+  - `make stop` (SIGTERM) logged "Commencing graceful shutdown" → "Graceful shutdown complete" in all five, with no
+    errors.
+
+**Circuit breaker around Redis (booking)**
+- **Problem:** Redis is an optimisation for holds (the DB guard is the truth), and P3 already fell back to the DB when
+  Redis failed. But a *hanging* Redis (network partition, paused node) only fails after the 2 s client timeout, per
+  call. A hold made two Redis calls (lock + live-update publish): 4 s per request during an outage, with threads tied
+  up the whole time.
+- **Circuit breaker states:**
+  - **CLOSED:** calls go through and outcomes are recorded in a sliding window (10 calls).
+  - **OPEN:** at least 50 % failures (or slow calls ≥ 1 s) once 5 calls were seen. For 10 s Redis is not called at
+    all, and callers fail immediately.
+  - **HALF_OPEN:** 2 trial calls. Success → CLOSED; failure → OPEN again.
+- **Design choice:** an open breaker throws `RedisUnavailableException extends DataAccessException`, the exception
+  type the callers already handle as "Redis down". So no new error handling was needed: the DB-only hold, the quiet
+  lock release and the skipped live update all just became instant.
+- **Only `DataAccessException` counts as a failure:** a bug (`IllegalStateException`) must not open the breaker and
+  hide Redis.
+- **Observability:**
+  - `resilience4j_circuitbreaker_state{name="redis",state="open"} 1` (alert on it).
+  - `…_not_permitted_calls_total`.
+  - WARN log lines on every state change.
+- **Test:** `RedisCircuitBreakerIT` **pauses** its own Redis container (`docker pause`: connections stay open but
+  nothing answers, the realistic hang).
+  - The first hold pays the timeouts; the next ones return 201 in < 500 ms; readiness stays UP.
+  - After unpause the breaker goes half-open → closed and locks are written to Redis again.
+- **Resilience4j core vs its Spring Boot starter:** the starter targets Boot 3. The core library + Micrometer binder
+  configured in ~40 lines is easier to explain and has no annotation/AOP magic.
+- **What the manual test showed beyond booking:**
+  - With Redis paused, catalog's cache reads still wait 2 s (then fall back to PostgreSQL).
+  - The gateway's rate limiter adds about 4 s to every request before failing open.
+  - The booking breaker is necessary, not sufficient: the same pattern belongs on those two Redis clients (open
+    item).
+
+**Versioned cache names (decision 9)**
+- **Problem (P5):** a Redis cache outlives a deploy. After P5 added fields to `ShowSeatingInfo`, catalog served old
+  JSON without them from Redis, and booking failed on NOT NULL. The fix was a manual `FLUSH`, which is easy to forget
+  and impossible during a rolling update (old and new pods run side by side).
+- **Rule:** every cache name carries `:v<N>` (`show-seating:v2` → key `catalog::show-seating:v2::<id>`). Bump N in
+  the same commit that changes the cached type's JSON shape.
+  - New code reads and writes only new keys; old pods keep using old keys during the rollout.
+  - Old entries expire by TTL. No flush, no deserialisation errors, no mixed reads.
+- **Enforced by a test:** every `CacheNames` constant must match `[a-z-]+:v\d+`.
+- **In-process caches** (booking's Caffeine) die with the process, so they need no version.
+- **Alternatives:**
+  - Flush on deploy: racy with rolling updates, and wipes good entries too.
+  - A global cache prefix with the app version: every deploy starts cold, even when nothing changed.
+  - Tolerant readers (ignore unknown fields): don't help when a field is *added* and required.
+
+**API docs: one Swagger UI for the whole API**
+- The gateway serves `/swagger-ui.html` and lists auth, catalog and booking. Their OpenAPI JSON comes through public
+  `/api-docs/{service}` routes, rewritten to each service's `/v3/api-docs`.
+- **Relative server URL (`/`):** springdoc would otherwise advertise the service's own host and port. "Try it out"
+  would then call `localhost:8083` directly, bypassing the gateway (and failing CORS).
+- `/internal/**` is excluded from the documents, and the bearer scheme makes "Authorize" work.
+- `SPRINGDOC_ENABLED=false` (AWS) removes the UI, the documents *and* the gateway routes: nothing advertises the API
+  surface in production.
+- **Gotcha:** the docs routes are `/api-docs/*`, not `/v3/api-docs/*`. springdoc's own `/v3/api-docs/{group}`
+  handler on the gateway answers before route lookup.
+
+**Security headers on the gateway's own errors**
+- SCG's `SecureHeaders` filter adds headers in `chain.filter(exchange).then(...)`, which an error signal skips. So
+  401/404/413/429/503/504 had no `nosniff`, `X-Frame-Options`, CSP and the rest.
+- The error handler now applies the same filter bean (same properties, HSTS still off locally) before it writes the
+  ProblemDetail. Error pages are exactly where content sniffing and framing attacks are tried.
+
+**The system starts empty (decision 10)**
+- No seed or demo data anywhere. The admin creates theatre → screen + layout → movie + poster → show, and every test
+  or script creates and deletes its own data.
+- `docs/api.http` is the scripted admin setup plus the user journey. `scripts/smoke.sh` runs the same journey after
+  every deploy (P14/P16) and cleans up in an `EXIT` trap, even when a step fails.
+
+### Likely questions (short model answers)
+1. **"How do you trace one request across services?"** A correlation id: generated or validated at the gateway,
+   passed as `X-Correlation-Id` over HTTP and as a Kafka record header, put into the MDC in each service, and printed
+   as a JSON field. One query in the log store finds every line. Next step: OpenTelemetry trace ids (P15) for
+   timings per hop.
+2. **"Liveness vs readiness?"** Liveness failing restarts the container, so it must only reflect the process itself.
+   Readiness failing only stops traffic, so it includes the hard dependencies. Putting the DB in liveness causes
+   restart storms during a DB outage; putting a cache in readiness turns a cache blip into a full outage.
+3. **"Why a circuit breaker if you already had a fallback?"** The fallback decides *what* to do when Redis fails; the
+   breaker decides *how fast* you find out. Without it every call waits for the timeout. With it, after a few
+   failures calls fail instantly, threads are not tied up, and trial calls detect recovery.
+4. **"What would you alert on?"** The breaker state `open` for more than a minute; the readiness of notification (its
+   consumers stop); the 5xx rate per route at the gateway.
+5. **"How do you deploy a change to a cached object safely?"** Versioned cache names (decision 9): new code uses
+   new keys; old keys age out. It works during rolling updates, where old and new pods run at the same time.
+6. **"Why JSON logs, and what must never be in them?"** Machine-parseable fields for search, alerting and
+   correlation; one event per line, including stack traces. Never personal data (emails, names), secrets or tokens:
+   log stores are widely accessible and long-lived. Use ids instead.
+7. **"How does Swagger 'Try it out' work through a gateway?"** The UI loads each service's document via a gateway
+   route; the documents declare a relative server, so calls go to the gateway origin with the token from
+   "Authorize", like the real frontend. It is disabled in production by an env var.
+8. **"How do you test something like a Redis outage?"** Testcontainers + `docker pause` on a dedicated container:
+   real network behaviour (hung connections, client timeouts), assert latency and the metric, then unpause and
+   assert recovery.
+
+### Deviations from plan
+- **Decision 10 and the seeder removal** were added to P7 during planning: no demo data anywhere, and smoke tests
+  create their own catalog.
+- **One extra fix:** gateway `Enable-Native-Access` in the jar manifest, found because the manual JSON-log check
+  failed.
+- **`RateLimitIT` made timing-safe:** it expected exactly 0 tokens left, but a whole-second refill can land
+  mid-test.
+
+### Follow-ups
+- **Redis hangs beyond booking:** the gateway's rate limiter (+4 s per request) and catalog's cache (+2 s per read)
+  should get the same short-circuit: a breaker, or much shorter command timeouts for those clients.
+- **P13:** `scripts/smoke.sh` after deploy needs `ADMIN_EMAIL`/`ADMIN_PASSWORD` from Jenkins credentials, plus `jq`
+  on the agent.
+- **P14:**
+  - `LOG_FORMAT=json` and `SPRINGDOC_ENABLED` per environment.
+  - Probes `/actuator/health/liveness|readiness` with `terminationGracePeriodSeconds` > 20 s.
+  - Never enable a demo profile (there is none).
+- **P15:** alert on `resilience4j_circuitbreaker_state{state="open"}` and on notification readiness. Promtail parses
+  the JSON fields.
+- **P18:** Playwright starts from an empty system (admin creates theatre/screen/movie/show, then a user books); k6
+  creates its own data via the admin API.
