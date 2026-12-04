@@ -36,10 +36,29 @@ spring:
     cache-names: show-seating
     caffeine:
       spec: maximumSize=1000,expireAfterWrite=${CATALOG_CACHE_TTL:60s}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      # The broker acknowledges only once all in-sync replicas have the event: an acknowledged event is not lost
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # The outbox already holds the JSON text; it is sent as is
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        # No duplicates from the producer's own retries (the outbox relay can still resend: at-least-once)
+        enable.idempotence: true
+        # Fail fast when Kafka is down instead of blocking the relay; the events simply wait in the outbox
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+    admin:
+      # Topics are created at startup (NewTopic beans); if Kafka is down then, startup goes on and the relay retries
+      fail-fast: false
+      operation-timeout: 10s
   task:
     scheduling:
       pool:
-        # Sweeper, checkout recovery and housekeeping run on their own threads, so one slow job (a database or
+        # Sweeper, outbox relay, checkout recovery and housekeeping run on their own threads, so one slow job (a database or
         # payment-provider hiccup) does not delay the others
         size: 4
   mvc:
@@ -93,8 +112,21 @@ seatlock:
       interval: 30s
       batch-size: 50
 
+  outbox:
+    relay:
+      # Publishes outbox events to Kafka. Safe to run on every replica at once (SELECT ... FOR UPDATE SKIP LOCKED).
+      enabled: true
+      interval: ${OUTBOX_RELAY_INTERVAL:500ms}
+      batch-size: 100
+    # Longest wait for Kafka to acknowledge one event
+    send-timeout: 10s
+    # Published events are kept this long (debugging, manual replays), then deleted
+    retention: 7d
+    # Replication factor of the booking topics: 1 on the single local broker, 3 in a production cluster
+    topic-replicas: ${KAFKA_TOPIC_REPLICAS:1}
+
   housekeeping:
-    # Deletes expired idempotency keys
+    # Deletes expired idempotency keys and old published outbox events
     interval: 1h
 
   websocket:

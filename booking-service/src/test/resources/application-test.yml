@@ -10,3 +10,7 @@ seatlock:
   payment:
     # Instant mock payments in tests; a test that needs a slow or failing provider uses TestPaymentGateway
     mock-latency: 0s
+  outbox:
+    relay:
+      # Fast relay so Kafka ITs do not wait long
+      interval: 100ms

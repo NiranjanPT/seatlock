@@ -29,6 +29,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.messaging.simp.broker.SimpleBrokerMessageHandler;
 import org.springframework.test.web.servlet.client.RestTestClient;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -48,6 +49,9 @@ class TwoReplicasIT extends AbstractIntegrationTest {
     @Autowired
     @Qualifier("redis")
     GenericContainer<?> redisContainer;
+
+    @Autowired
+    KafkaContainer kafka;
 
     @Value("${seatlock.catalog.base-url}")
     String catalogBaseUrl;
@@ -75,6 +79,7 @@ class TwoReplicasIT extends AbstractIntegrationTest {
                         "--spring.data.redis.host=" + redisContainer.getHost(),
                         "--spring.data.redis.port=" + redisContainer.getMappedPort(6379),
                         "--seatlock.catalog.base-url=" + catalogBaseUrl,
+                        "--spring.kafka.bootstrap-servers=" + kafka.getBootstrapServers(),
                         "--seatlock.booking.sweeper.enabled=false",
                         "--spring.jmx.enabled=false");
         replica2Port = Integer.parseInt(replica2.getEnvironment().getRequiredProperty("local.server.port"));

@@ -79,6 +79,12 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!-- Booking events to Kafka (booking.confirmed/cancelled/failed), published by the transactional outbox relay -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-kafka</artifactId>
+        </dependency>
+
         <!-- Entity -> DTO mapping (processor configured in the parent POM) -->
         <dependency>
             <groupId>org.mapstruct</groupId>
@@ -116,6 +122,11 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-kafka</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
