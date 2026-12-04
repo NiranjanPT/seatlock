@@ -39,6 +39,9 @@ seatlock:
     issuer: seatlock
     access-token-ttl: 15m
     refresh-token-ttl: 7d
+  housekeeping:
+    # Deletes expired refresh tokens (RefreshTokenHousekeeping)
+    interval: 1h
   admin:
     # Bootstrap admin, created on startup if missing. Skipped (with a warning) when either value is empty.
     email: ${ADMIN_EMAIL:}
