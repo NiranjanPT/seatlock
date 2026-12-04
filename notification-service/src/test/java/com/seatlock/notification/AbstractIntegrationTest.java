@@ -88,8 +88,15 @@ public abstract class AbstractIntegrationTest {
     }
 
     protected void publish(String topic, String key, Object value) {
+        publish(topic, key, value, "it-correlation");
+    }
+
+    /** Publishes with the given {@code X-Correlation-Id} record header (none if null). */
+    protected void publish(String topic, String key, Object value, String correlationId) {
         ProducerRecord<Object, Object> record = new ProducerRecord<>(topic, key, value);
-        record.headers().add(CorrelationIds.HEADER, "it-correlation".getBytes(StandardCharsets.UTF_8));
+        if (correlationId != null) {
+            record.headers().add(CorrelationIds.HEADER, correlationId.getBytes(StandardCharsets.UTF_8));
+        }
         kafkaTemplate.send(record).join();
     }
 

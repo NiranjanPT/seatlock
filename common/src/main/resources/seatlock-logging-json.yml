@@ -1,0 +1,35 @@
+# Structured JSON console logs (one JSON object per line) for containers: LOG_FORMAT=json. Log shippers (Promtail,
+# Fluent Bit) can then index fields instead of parsing text, e.g. find every line of one checkout with
+#   {service=~".+"} | json | correlationId="smoke-1733300000-checkout"
+#
+# Built on Spring Boot's own structured logging (no extra library): the Logstash format, trimmed and renamed to the
+# fields we want. One line looks like:
+#   {"timestamp":"2026-12-04T10:15:30.123Z","level":"INFO","logger":"com.seatlock.booking.service.HoldCloser",
+#    "message":"Hold ... converted","correlationId":"smoke-...-checkout","service":"booking-service"}
+# plus "exception" (the stack trace) when an exception is logged.
+#
+# What gets in: only the message, the MDC and key-value pairs. The MDC only ever holds correlationId, and no code logs
+# emails, names or tokens (personal data must not reach the log store; see interview notes P5/P7).
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      exclude:
+        - "@version"
+        - level_value
+        - thread_name
+        # SLF4J markers, e.g. "COMMONS-LOGGING" on every line Spring itself writes: noise, not a field we query
+        - tags
+      # Map keys in [brackets]: Spring's binder would otherwise drop the '@' and '_' characters from them
+      rename:
+        "[@timestamp]": timestamp
+        "[logger_name]": logger
+        "[stack_trace]": exception
+      add:
+        service: ${spring.application.name}
+      stacktrace:
+        # Keep stack traces bounded: the root cause first, at most 20 frames-deep causes, common frames folded
+        root: first
+        max-throwable-depth: 20
+        include-common-frames: false

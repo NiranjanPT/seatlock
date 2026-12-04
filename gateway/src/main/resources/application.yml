@@ -6,6 +6,10 @@ server:
   shutdown: graceful
 
 spring:
+  config:
+    # Log format, shared by every service (files in the common module): plain text by default, LOG_FORMAT=json in
+    # containers. An unknown LOG_FORMAT fails startup.
+    import: classpath:seatlock-logging-${LOG_FORMAT:plain}.yml
   application:
     name: gateway
   lifecycle:
@@ -94,11 +98,6 @@ seatlock:
         replenish-rate: ${RATE_LIMIT_BOOKING_REPLENISH:2}
         burst-capacity: ${RATE_LIMIT_BOOKING_BURST:5}
         requested-tokens: 1
-
-logging:
-  pattern:
-    # Every line carries the service name and the request's correlation id (P7 switches to JSON logs).
-    level: "%5p [${spring.application.name:},%X{correlationId:-}]"
 
 management:
   endpoints:

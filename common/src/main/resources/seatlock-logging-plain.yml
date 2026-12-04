@@ -1,0 +1,11 @@
+# Plain-text console logs for local development (the default). Imported by every service's application.yml:
+#   spring.config.import: classpath:seatlock-logging-${LOG_FORMAT:plain}.yml
+# Containers set LOG_FORMAT=json to get seatlock-logging-json.yml instead. A value with no matching file fails startup,
+# so a typo never silently falls back to a format the log pipeline cannot parse.
+#
+# This file is plain configuration shipped in the common jar: common itself still contains no Spring code.
+logging:
+  pattern:
+    # Spring Boot's default line, with the service name and the request's correlation id after the level, e.g.
+    #   INFO [booking-service,smoke-1733300000-checkout] ... : Hold 0193... converted (2 seats of show ...)
+    level: "%5p [${spring.application.name:},%X{correlationId:-}]"

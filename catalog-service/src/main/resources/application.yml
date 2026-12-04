@@ -6,6 +6,10 @@ server:
   shutdown: graceful
 
 spring:
+  config:
+    # Log format, shared by every service (files in the common module): plain text by default, LOG_FORMAT=json in
+    # containers. An unknown LOG_FORMAT fails startup.
+    import: classpath:seatlock-logging-${LOG_FORMAT:plain}.yml
   application:
     name: catalog-service
   lifecycle:

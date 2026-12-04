@@ -36,7 +36,10 @@ class RateLimitIT extends AbstractGatewayIT {
                 .expectStatus().isEqualTo(429)
                 .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectHeader().valueEquals(HttpHeaders.RETRY_AFTER, "3")
-                .expectHeader().valueEquals("X-RateLimit-Remaining", "0")
+                // Fewer tokens left than a login costs (3). Not exactly 0: the bucket refills 1 token per whole second,
+                // so on a slow machine a refill can land between the attempts above and this one.
+                .expectHeader().value("X-RateLimit-Remaining",
+                        remaining -> assertThat(Integer.parseInt(remaining)).isBetween(0, 2))
                 .expectBody()
                 .jsonPath("$.type").isEqualTo("urn:seatlock:problem:rate-limited")
                 .jsonPath("$.status").isEqualTo(429)

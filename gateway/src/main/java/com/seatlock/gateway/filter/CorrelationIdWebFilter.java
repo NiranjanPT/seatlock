@@ -3,7 +3,6 @@ package com.seatlock.gateway.filter;
 import static org.springframework.cloud.gateway.support.ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR;
 
 import com.seatlock.common.web.CorrelationIds;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -23,8 +22,9 @@ import reactor.util.context.Context;
  * Gives every request a correlation id, first of all filters, so even refusals (401, 404, 429) and errors carry one.
  *
  * <ul>
- *   <li>Keeps the caller's {@code X-Correlation-Id} if it is short and plain ({@code [A-Za-z0-9._-]{1,100}}, the same
- *       rule booking applies), otherwise generates a UUID. A client cannot inject log lines or huge values.</li>
+ *   <li>Keeps the caller's {@code X-Correlation-Id} if it is short and plain ({@code [A-Za-z0-9._-]{1,100}},
+ *       {@link CorrelationIds#sanitize}: the same rule every service applies), otherwise generates a UUID. A client
+ *       cannot inject log lines or huge values.</li>
  *   <li>Forwards it to the backend (request header), which logs it and copies it into Kafka events.</li>
  *   <li>Returns it to the client (set once just before the response is committed, replacing the backend's echo).</li>
  *   <li>Stores it in the Reactor Context (logging, see {@link MdcContextPropagation}) and as an exchange attribute
@@ -42,13 +42,11 @@ public class CorrelationIdWebFilter implements WebFilter {
     /** Exchange attribute holding the id. */
     public static final String ATTRIBUTE = CorrelationIdWebFilter.class.getName() + ".id";
 
-    private static final Pattern VALID = Pattern.compile("[A-Za-z0-9._-]{1,100}");
     private static final Logger accessLog = LoggerFactory.getLogger("com.seatlock.gateway.access");
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        String incoming = exchange.getRequest().getHeaders().getFirst(CorrelationIds.HEADER);
-        String id = incoming != null && VALID.matcher(incoming).matches() ? incoming : CorrelationIds.newId();
+        String id = CorrelationIds.sanitize(exchange.getRequest().getHeaders().getFirst(CorrelationIds.HEADER));
 
         ServerHttpRequest request = exchange.getRequest().mutate()
                 .headers(headers -> headers.set(CorrelationIds.HEADER, id))

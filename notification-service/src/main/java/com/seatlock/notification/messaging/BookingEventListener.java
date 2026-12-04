@@ -51,8 +51,9 @@ public class BookingEventListener {
 
     private void handle(ConsumerRecord<String, BookingEvent> record) {
         Header correlation = record.headers().lastHeader(CorrelationIds.HEADER);
-        MDC.put(CorrelationIds.MDC_KEY, correlation != null
-                ? new String(correlation.value(), StandardCharsets.UTF_8) : CorrelationIds.newId());
+        // Same rule as for HTTP headers: a malformed or missing id (another producer, a hand-made record) is replaced
+        MDC.put(CorrelationIds.MDC_KEY, CorrelationIds.sanitize(
+                correlation != null ? new String(correlation.value(), StandardCharsets.UTF_8) : null));
         try {
             validator.validate(record.value(), record.topic());
             notifications.handle(record.value());

@@ -39,15 +39,17 @@ class AdminUserSeeder implements ApplicationRunner {
         }
         String email = AuthService.normaliseEmail(admin.email());
         if (users.existsByEmail(email)) {
-            log.info("Admin account {} already exists", email);
+            // Never the email itself: logs must not contain personal data (it would end up in the log store)
+            log.info("Admin account already exists");
             return;
         }
         try {
-            users.saveAndFlush(new User(admin.name(), email, passwordEncoder.encode(admin.password()), Role.ADMIN));
-            log.info("Created admin account {}", email);
+            User created = users.saveAndFlush(
+                    new User(admin.name(), email, passwordEncoder.encode(admin.password()), Role.ADMIN));
+            log.info("Created admin account {}", created.getId());
         } catch (DataIntegrityViolationException e) {
             // Another replica starting at the same moment created it first
-            log.info("Admin account {} was created concurrently", email);
+            log.info("Admin account was created concurrently");
         }
     }
 }

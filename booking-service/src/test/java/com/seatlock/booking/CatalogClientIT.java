@@ -8,10 +8,12 @@ import com.seatlock.booking.client.CatalogUnavailableException;
 import com.seatlock.booking.service.ResourceNotFoundException;
 import com.seatlock.common.catalog.SeatCategory;
 import com.seatlock.common.catalog.ShowSeatingInfo;
+import com.seatlock.common.web.CorrelationIds;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -36,15 +38,18 @@ class CatalogClientIT extends AbstractIntegrationTest {
         MockHttpServletRequest incoming = new MockHttpServletRequest();
         incoming.addHeader(HttpHeaders.AUTHORIZATION, authorization);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(incoming));
+        // What CorrelationIdFilter does for a real request
+        MDC.put(CorrelationIds.MDC_KEY, "it-catalog-client");
     }
 
     @AfterEach
     void unbindIncomingRequest() {
         RequestContextHolder.resetRequestAttributes();
+        MDC.remove(CorrelationIds.MDC_KEY);
     }
 
     @Test
-    void readsTheSharedContractAndForwardsTheCallersToken() {
+    void readsTheSharedContractAndForwardsTheCallersTokenAndCorrelationId() {
         ShowSeatingInfo show = catalog.newShow();
 
         ShowSeatingInfo seating = catalogClient.getSeating(show.showId());
@@ -52,8 +57,10 @@ class CatalogClientIT extends AbstractIntegrationTest {
         assertThat(seating).isEqualTo(show);
         assertThat(seating.prices()).containsEntry(SeatCategory.GOLD, CatalogStub.GOLD_PRICE);
         assertThat(catalog.requestsFor(show.showId())).singleElement()
-                .satisfies(request -> assertThat(request.getHeader(HttpHeaders.AUTHORIZATION))
-                        .isEqualTo(authorization));
+                .satisfies(request -> {
+                    assertThat(request.getHeader(HttpHeaders.AUTHORIZATION)).isEqualTo(authorization);
+                    assertThat(request.getHeader(CorrelationIds.HEADER)).isEqualTo("it-catalog-client");
+                });
     }
 
     @Test

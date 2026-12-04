@@ -88,6 +88,26 @@ class NotificationIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void theRecordsCorrelationIdIsLoggedAndAMalformedOneIsReplaced(CapturedOutput output) {
+        BookingEvent tagged = event(BookingEventType.CONFIRMED);
+        BookingEvent malformed = event(BookingEventType.CONFIRMED);
+        String topic = BookingTopics.forType(BookingEventType.CONFIRMED);
+
+        publish(topic, tagged.bookingId().toString(), json.writeValueAsString(tagged), "smoke-it-42");
+        publish(topic, malformed.bookingId().toString(), json.writeValueAsString(malformed), "evil\nINFO fake line");
+        awaitEmails(tagged.email(), 1);
+        awaitEmails(malformed.email(), 1);
+
+        // The plain log pattern prints [service,correlationId] (seatlock-logging-plain.yml in common)
+        await().atMost(WAIT).untilAsserted(() -> assertThat(output.getAll())
+                .containsPattern("\\[notification-service,smoke-it-42\\].*Sent CONFIRMED email for booking "
+                        + tagged.bookingId())
+                .containsPattern("\\[notification-service,[0-9a-f-]{36}\\].*Sent CONFIRMED email for booking "
+                        + malformed.bookingId())
+                .doesNotContain("evil"));
+    }
+
+    @Test
     void theSameEventDeliveredTwiceSendsOneEmail() {
         BookingEvent event = event(BookingEventType.CONFIRMED);
         double duplicatesBefore = meterRegistry.get("seatlock.notifications.duplicates").counter().count();

@@ -4,10 +4,12 @@ import com.seatlock.booking.config.CacheConfig;
 import com.seatlock.booking.config.CatalogProperties;
 import com.seatlock.booking.service.ResourceNotFoundException;
 import com.seatlock.common.catalog.ShowSeatingInfo;
+import com.seatlock.common.web.CorrelationIds;
 import java.net.http.HttpClient;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -28,6 +30,8 @@ import org.springframework.web.context.request.ServletRequestAttributes;
  *       never routes {@code /internal/**}.</li>
  *   <li><b>Token relay:</b> catalog re-validates JWTs too (decision 6), so the caller's {@code Authorization} header is
  *       forwarded. No service account or shared API key is needed.</li>
+ *   <li><b>Correlation id:</b> the current request's id (from the MDC) is sent as {@code X-Correlation-Id}, so
+ *       catalog's log lines for this call carry the same id as the gateway's and booking's.</li>
  *   <li><b>Timeouts:</b> without them a slow catalog would tie up a booking thread per request until the whole service
  *       stalls. Failures become {@link CatalogUnavailableException} (503).</li>
  *   <li><b>Cache:</b> a show's seats never change and its prices rarely do, so results are kept in a local Caffeine
@@ -56,6 +60,7 @@ public class CatalogClient {
                 .baseUrl(properties.baseUrl())
                 .requestFactory(requestFactory)
                 .requestInterceptor(relayAuthorizationHeader())
+                .requestInterceptor(propagateCorrelationId())
                 .build();
     }
 
@@ -78,6 +83,17 @@ public class CatalogClient {
             log.warn("catalog-service call for show {} failed: {}", showId, e.getMessage());
             throw new CatalogUnavailableException("The show catalog is temporarily unavailable", e);
         }
+    }
+
+    /** Sends the current correlation id (set by {@code CorrelationIdFilter}) on the outgoing call, if there is one. */
+    private static ClientHttpRequestInterceptor propagateCorrelationId() {
+        return (request, body, execution) -> {
+            String correlationId = MDC.get(CorrelationIds.MDC_KEY);
+            if (correlationId != null) {
+                request.getHeaders().set(CorrelationIds.HEADER, correlationId);
+            }
+            return execution.execute(request, body);
+        };
     }
 
     /** Copies the incoming request's {@code Authorization} header onto the outgoing call, if there is one. */
