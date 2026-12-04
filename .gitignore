@@ -1,0 +1,58 @@
+# ---- Java / Maven
+target/
+*.class
+*.log
+hs_err_pid*
+replay_pid*
+.mvn/wrapper/maven-wrapper.jar
+
+# ---- Node / frontend
+node_modules/
+dist/
+coverage/
+.vite/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# ---- IDEs
+.idea/
+*.iml
+out/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# ---- Secrets and local config: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.kubeconfig
+# CSV files often hold exported credentials (e.g. AWS access keys) ...
+*.csv
+# ... but test fixtures are fine
+!**/src/test/resources/**/*.csv
+
+# ---- Terraform (the lock file IS committed)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# ---- Ansible
+*.retry
+
+# ---- Tool caches and OS files
+.cache/
+.DS_Store
+Thumbs.db

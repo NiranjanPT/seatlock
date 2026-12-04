@@ -1,0 +1,197 @@
+# SeatLock local infrastructure (the Spring Boot apps run from the IDE / ./mvnw against it).
+#
+#   make infra-up     # creates .env from .env.example if needed, starts everything, waits until healthy
+#   make infra-down   # stops it (data volumes are kept)
+#
+# Host ports avoid 8090/8091/9000 (Jenkins, Nexus, SonarQube). Memory limits keep the whole stack around 2 GB.
+# Credentials come from .env (git-ignored); compose refuses to start if a required one is missing.
+name: seatlock
+
+services:
+
+  # ---------------------------------------------------------------- PostgreSQL: one DB per service
+  postgres:
+    image: postgres:18.7-alpine3.24
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set it in .env (copy .env.example)}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env (copy .env.example)}
+    ports:
+      - "5432:5432"
+    volumes:
+      # PostgreSQL 18 images keep data under /var/lib/postgresql/<major>/, so the volume mounts the parent dir
+      - pgdata:/var/lib/postgresql
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # -h 127.0.0.1 forces TCP: during first-boot init the server only listens on a Unix socket, so this stays
+      # unhealthy until init.sql has finished. Checking bookingdb proves the databases were created.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d bookingdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- Redis: seat locks, cache, rate limit, pub/sub
+  redis:
+    image: redis:8.12.0-alpine3.23
+    # - noeviction: when memory is full Redis must reject writes, never silently evict a seat lock.
+    # - no persistence: locks are short-lived (5 min) and the DB (@Version + sweeper) is the source of truth.
+    command: ["redis-server", "--save", "", "--appendonly", "no",
+              "--maxmemory", "96mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- Kafka: single node, KRaft (no ZooKeeper)
+  kafka:
+    image: apache/kafka:4.4.0
+    ports:
+      - "9092:9092"   # EXTERNAL listener, for apps running on the host
+    environment:
+      CLUSTER_ID: 8q70N7L2TJimmS8E1owgoQ   # base64 UUID (kafka-storage.sh random-uuid); fixed so the volume stays valid
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller        # one process is both broker and KRaft controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Three listeners: INTERNAL for containers on the compose network (Kafka UI, later the app containers),
+      # EXTERNAL for the host (advertised as localhost:9092), CONTROLLER for KRaft consensus.
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      # Single node, so every internal topic has replication factor 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      # Topics are declared by the services (NewTopic beans); a typo'd topic name should fail, not auto-create
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms384m -Xmx384m"
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      # Asks the broker for its API versions: proves it is actually serving requests, not just listening.
+      # The CLI is a JVM too, so it gets a tiny heap to stay inside the container's memory limit.
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- Kafka UI (maintained kafbat fork)
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8086:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: seatlock-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      # Size the heap from the container limit (not the host's 16 GB); 50% leaves room for metaspace/threads
+      JAVA_OPTS: "-XX:MaxRAMPercentage=50"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- Mailpit: fake SMTP server + web inbox
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "1025:1025"   # SMTP (notification-service sends here)
+      - "8025:8025"   # web UI to read the emails
+    environment:
+      MP_MAX_MESSAGES: 500
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- MinIO: S3-compatible storage for posters
+  minio:
+    # Built from source (see infra/minio/Dockerfile); built once, then reused via this tag
+    build: ./infra/minio
+    image: seatlock/minio:2025-10-15
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set it in .env (copy .env.example)}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set it in .env (copy .env.example)}
+    ports:
+      - "9002:9000"   # S3 API (host 9000 belongs to SonarQube)
+      - "9003:9001"   # web console
+    volumes:
+      - miniodata:/data
+    # healthcheck is defined in the Dockerfile (GET /minio/health/live)
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    restart: unless-stopped
+
+  # One-shot job: create the "posters" bucket, then exit 0. Idempotent: safe on every `up`.
+  # Uses the official AWS CLI, the same S3 API the services use against MinIO locally and S3 on AWS.
+  bucket-init:
+    image: amazon/aws-cli:2.43.2
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      AWS_DEFAULT_REGION: us-east-1   # MinIO's default region; it must match for SigV4 signatures
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        S3="aws --endpoint-url http://minio:9000"
+        if $$S3 s3api head-bucket --bucket posters 2>/dev/null; then
+          echo "bucket 'posters' already exists"
+        else
+          $$S3 s3 mb s3://posters
+        fi
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    restart: "no"
+
+volumes:
+  pgdata:
+  kafkadata:
+  miniodata:
