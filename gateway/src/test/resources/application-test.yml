@@ -1,0 +1,23 @@
+# Shared by every gateway test context (@ActiveProfiles("test")). Small rate limits so tests can reach them quickly.
+# RedisRateLimiter's Lua script refills by whole seconds (Redis TIME), so a test crossing a second boundary gets 1
+# extra token. Every request therefore costs at least 2 tokens at 1 token/s: one boundary never buys an extra request.
+seatlock:
+  jwt:
+    secret: test-only-jwt-secret-0123456789-abcdefghij
+  gateway:
+    rate-limit:
+      default:
+        # 20 requests, then one every 2 s
+        replenish-rate: 1
+        burst-capacity: 40
+        requested-tokens: 2
+      auth:
+        # 3 requests, then one every 3 s (Retry-After: 3)
+        replenish-rate: 1
+        burst-capacity: 9
+        requested-tokens: 3
+      booking-writes:
+        # 2 requests, then one every 2 s
+        replenish-rate: 1
+        burst-capacity: 4
+        requested-tokens: 2

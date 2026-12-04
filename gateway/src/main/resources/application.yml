@@ -10,6 +10,91 @@ spring:
     name: gateway
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  reactor:
+    # Copies Reactor Context entries (our correlation id) into ThreadLocals such as the SLF4J MDC whenever an operator
+    # runs, so log lines written on any Netty thread carry the right id (see MdcContextPropagation).
+    context-propagation: auto
+  data:
+    redis:
+      # Rate-limit token buckets. Same Redis as the services locally; its own instance/DB is fine in production.
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+      connect-timeout: 2s
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            # A backend that does not accept a connection within 2 s is treated as down (503).
+            connect-timeout: ${BACKEND_CONNECT_TIMEOUT_MS:2000}
+            # A backend that has not answered within 10 s gets a 504. Checkout (mock payment) takes well under 1 s.
+            response-timeout: ${BACKEND_RESPONSE_TIMEOUT:10s}
+          # Per-route request metrics: spring_cloud_gateway_requests_seconds{routeId, status, ...} (off by default)
+          metrics:
+            enabled: true
+          filter:
+            # SCG's SecureHeaders filter, added to every route in RoutesConfig: nosniff, X-Frame-Options DENY,
+            # Referrer-Policy, CSP, ...
+            secure-headers:
+              # Local runs have no TLS, and HSTS on http://localhost would make browsers insist on https for the
+              # host. Enabled again where TLS terminates (ingress / load balancer, P14/P16).
+              disable: strict-transport-security
+              # Modern advice: turn the legacy XSS auditor off (it caused leaks) and rely on CSP instead.
+              xss-protection-header: "0"
+          globalcors:
+            cors-configurations:
+              "[/**]":
+                # Must list the same origins as booking's WS_ALLOWED_ORIGINS (the /ws handshake is checked there).
+                allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+                allowed-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
+                allowed-headers: Authorization, Content-Type, Idempotency-Key, X-Correlation-Id
+                exposed-headers: Location, X-Correlation-Id, Idempotent-Replayed, Retry-After
+                # The API uses a bearer header, never cookies, so credentials (cookies) are not allowed cross-origin.
+                allow-credentials: false
+                # Browsers may cache a preflight answer for an hour.
+                max-age: 3600
+
+seatlock:
+  jwt:
+    # Shared with auth-service and every service (HS256). A secret: no default, startup fails if it is missing.
+    secret: ${JWT_SECRET:}
+    issuer: seatlock
+    access-token-ttl: 15m
+  gateway:
+    routes:
+      # Backend base URLs. Kubernetes sets them to service DNS names, e.g. http://booking-service:8083.
+      auth-service-url: ${AUTH_SERVICE_URL:http://localhost:8081}
+      catalog-service-url: ${CATALOG_SERVICE_URL:http://localhost:8082}
+      booking-service-url: ${BOOKING_SERVICE_URL:http://localhost:8083}
+    # Largest request body accepted. Posters go straight to S3/MinIO through presigned URLs, so API bodies are small.
+    max-request-size: ${MAX_REQUEST_SIZE:1MB}
+    # How many proxies in front of the gateway append to X-Forwarded-For and can be trusted: 0 = use the TCP peer
+    # address (local), 1 = behind one ingress/load balancer. Trusting more than really exist lets clients spoof IPs.
+    trusted-proxies: ${TRUSTED_PROXIES:0}
+    rate-limit:
+      # Token buckets (RedisRateLimiter): each request costs requested-tokens; replenish-rate tokens are added per
+      # second up to burst-capacity. Sustained rate = replenish-rate / requested-tokens requests per second.
+      default:
+        # 20 requests/s per user (or per IP when anonymous), bursts up to 40
+        replenish-rate: ${RATE_LIMIT_DEFAULT_REPLENISH:20}
+        burst-capacity: ${RATE_LIMIT_DEFAULT_BURST:40}
+        requested-tokens: 1
+      auth:
+        # POST login/register per client IP: 10 at once, then 1 every 6 s (10/min) - brute-force protection
+        replenish-rate: ${RATE_LIMIT_AUTH_REPLENISH:1}
+        burst-capacity: ${RATE_LIMIT_AUTH_BURST:60}
+        requested-tokens: ${RATE_LIMIT_AUTH_TOKENS:6}
+      booking-writes:
+        # POST holds and POST bookings (checkout) per user: 2/s, bursts up to 5
+        replenish-rate: ${RATE_LIMIT_BOOKING_REPLENISH:2}
+        burst-capacity: ${RATE_LIMIT_BOOKING_BURST:5}
+        requested-tokens: 1
+
+logging:
+  pattern:
+    # Every line carries the service name and the request's correlation id (P7 switches to JSON logs).
+    level: "%5p [${spring.application.name:},%X{correlationId:-}]"
 
 management:
   endpoints:
