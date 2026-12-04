@@ -12,6 +12,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.boot.webflux.error.ErrorWebExceptionHandler;
+import org.springframework.cloud.gateway.filter.GatewayFilter;
+import org.springframework.cloud.gateway.filter.factory.SecureHeadersGatewayFilterFactory;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -45,6 +47,11 @@ import reactor.netty.http.client.PrematureCloseException;
  *   <li>Other framework errors ({@link ErrorResponse}, e.g. 404 when no route matches) → their status</li>
  *   <li>Anything else → 500 {@code internal-error}, logged with its stack trace</li>
  * </ul>
+ *
+ * <p><b>Security headers on errors too:</b> SCG's {@code SecureHeaders} route filter adds them only after the filter
+ * chain completes successfully ({@code chain.filter(...).then(add headers)}), so a refusal (an error signal) skipped it.
+ * This handler applies the same filter, from the same bean and properties (HSTS still off locally), to every error
+ * response it writes: nosniff, X-Frame-Options DENY, CSP, ... are on every response the gateway sends.
  */
 @Component
 @Order(-2)
@@ -53,8 +60,10 @@ public class ProblemDetailErrorHandler implements ErrorWebExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailErrorHandler.class);
 
     private final ServerResponse.Context responseContext;
+    private final GatewayFilter secureHeaders;
 
-    public ProblemDetailErrorHandler(ServerCodecConfigurer codecs) {
+    public ProblemDetailErrorHandler(ServerCodecConfigurer codecs, SecureHeadersGatewayFilterFactory secureHeaders) {
+        this.secureHeaders = secureHeaders.apply(new SecureHeadersGatewayFilterFactory.Config());
         // The application's own JSON codecs, so ProblemDetail is written exactly as WebFlux controllers would write it
         List<HttpMessageWriter<?>> writers = codecs.getWriters();
         this.responseContext = new ServerResponse.Context() {
@@ -87,10 +96,12 @@ public class ProblemDetailErrorHandler implements ErrorWebExceptionHandler {
         if (correlationId != null) {
             body.setProperty("correlationId", correlationId);
         }
-        return ServerResponse.status(problem.status())
-                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
-                .headers(headers -> problem.headers().forEach(headers::set))
-                .bodyValue(body)
+        // The filter adds its headers once the (here empty) chain completes, before the problem is written
+        return secureHeaders.filter(exchange, ignored -> Mono.empty())
+                .then(ServerResponse.status(problem.status())
+                        .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                        .headers(headers -> problem.headers().forEach(headers::set))
+                        .bodyValue(body))
                 .flatMap(response -> response.writeTo(exchange, responseContext));
     }
 

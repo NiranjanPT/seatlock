@@ -70,9 +70,11 @@ class BackendFailureIT {
 
     @Test
     void backendDownIs503ProblemDetail() {
-        byte[] body = client.get().uri("/api/v1/movies")
+        WebTestClient.ResponseSpec response = client.get().uri("/api/v1/movies")
                 .header("X-Correlation-Id", "down-1")
-                .exchange()
+                .exchange();
+        SecureHeadersIT.assertSecureHeaders(response);
+        byte[] body = response
                 .expectStatus().isEqualTo(503)
                 .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectHeader().valueEquals(HttpHeaders.RETRY_AFTER, "5")
@@ -90,9 +92,11 @@ class BackendFailureIT {
     @Test
     void slowBackendIs504ProblemDetail() {
         long start = System.nanoTime();
-        byte[] body = client.get().uri("/api/v1/bookings/me")
+        WebTestClient.ResponseSpec response = client.get().uri("/api/v1/bookings/me")
                 .header(HttpHeaders.AUTHORIZATION, TestTokens.bearer(TestTokens.user(UUID.randomUUID())))
-                .exchange()
+                .exchange();
+        SecureHeadersIT.assertSecureHeaders(response);
+        byte[] body = response
                 .expectStatus().isEqualTo(504)
                 .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectBody()
