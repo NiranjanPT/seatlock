@@ -105,6 +105,8 @@ class ShowServiceTest {
         assertThat(saved.getValue().getStartTime()).isEqualTo(START);
         assertThat(saved.getValue().getEndTime()).isEqualTo(START.plusSeconds(150 * 60));
         assertThat(saved.getValue().getPrices()).containsOnlyKeys(SeatCategory.SILVER, SeatCategory.RECLINER);
+        // Stored with two decimals, as in the NUMERIC(10,2) column (BigDecimal.equals compares the scale too)
+        assertThat(saved.getValue().getPrices().get(SeatCategory.SILVER)).isEqualTo(new BigDecimal("10.00"));
     }
 
     @Test

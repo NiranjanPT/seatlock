@@ -16,6 +16,7 @@ import jakarta.persistence.MapKeyEnumerated;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -85,9 +86,11 @@ public class Show {
         this.screen = screen;
         this.startTime = startTime;
         this.endTime = startTime.plusSeconds(movie.getDurationMinutes() * 60L);
-        // Update the managed map in place: replacing the collection object makes Hibernate delete and re-insert it
+        // Update the managed map in place: replacing the collection object makes Hibernate delete and re-insert it.
+        // Prices are stored as NUMERIC(10,2); normalising the scale here makes 250 and 250.00 the same value in
+        // every response, not only in the ones read back from the database.
         this.prices.clear();
-        this.prices.putAll(prices);
+        prices.forEach((category, price) -> this.prices.put(category, price.setScale(2, RoundingMode.HALF_UP)));
     }
 
     public UUID getId() {
