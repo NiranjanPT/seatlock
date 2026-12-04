@@ -3,8 +3,8 @@ package com.seatlock.catalog.service;
 import java.time.LocalDate;
 
 /**
- * Optional movie-search filters; null means "not filtered". A record, so it has value equality and a stable
- * {@code toString()}: it also serves as the cache key for search results.
+ * Optional movie-search filters; null means "not filtered". {@link CacheKeys#search} turns it into the Redis key of
+ * a result page.
  *
  * @param query    substring of the title
  * @param city     the movie must be showing in this city

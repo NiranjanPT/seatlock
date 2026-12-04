@@ -87,7 +87,8 @@ public class ShowService {
      * The movie's shows that have not started yet on {@code date} (default: today), optionally in one city,
      * grouped by theatre.
      */
-    @Cacheable(cacheNames = CacheNames.MOVIE_SHOWS, key = "#movieId + ':' + #city + ':' + #date")
+    @Cacheable(cacheNames = CacheNames.MOVIE_SHOWS,
+            key = "T(com.seatlock.catalog.service.CacheKeys).showtimes(#movieId, #city, #date)")
     public MovieShowtimesResponse showtimes(UUID movieId, String city, LocalDate date) {
         if (!movies.existsById(movieId)) {
             throw new ResourceNotFoundException("Movie", movieId);

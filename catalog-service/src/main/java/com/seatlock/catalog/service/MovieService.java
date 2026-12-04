@@ -49,7 +49,8 @@ public class MovieService {
      * City and date filters look at shows: "showing in Pune" means it has an upcoming show in Pune, and "on 10 Dec"
      * means it has a show on that local date that has not started yet.
      */
-    @Cacheable(cacheNames = CacheNames.MOVIES, key = "#search + ':' + #page + ':' + #size")
+    @Cacheable(cacheNames = CacheNames.MOVIES,
+            key = "T(com.seatlock.catalog.service.CacheKeys).search(#search, #page, #size)")
     public PageResponse<MovieSummaryResponse> search(MovieSearch search, int page, int size) {
         Instant showsFrom = null;
         Instant showsUntil = null;

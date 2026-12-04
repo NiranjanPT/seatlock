@@ -77,6 +77,9 @@ class CachingIT extends AbstractIntegrationTest {
 
         client.get().uri("/api/v1/movies?city={c}", city).exchange()
                 .expectBody().jsonPath("$.content[0].id").isEqualTo(movie.id().toString());
+        // The key is compact and space-free (CacheKeys), and an upper-case city hits the same entry
+        assertThat(redis.hasKey("catalog::movies::q=&city=" + city.toLowerCase()
+                + "&genre=&language=&date=&page=0&size=20")).isTrue();
     }
 
     @Test
