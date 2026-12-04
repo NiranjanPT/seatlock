@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.mail.MailSendException;
 
@@ -39,6 +40,9 @@ class NotificationIT extends AbstractIntegrationTest {
 
     @Autowired
     StringRedisTemplate redis;
+
+    @Autowired
+    KafkaListenerEndpointRegistry listeners;
 
     private List<Email> awaitEmails(String address, int count) {
         return await().atMost(WAIT).pollInterval(Duration.ofMillis(200))
@@ -59,6 +63,13 @@ class NotificationIT extends AbstractIntegrationTest {
             return call.callRealMethod();
         }).when(mailSender).send(any(MimeMessage.class));
         return attempts;
+    }
+
+    @Test
+    void allListenersConsumeInTheConfiguredGroup() {
+        assertThat(listeners.getListenerContainers())
+                .hasSize(3)
+                .allSatisfy(container -> assertThat(container.getGroupId()).isEqualTo("notification-service"));
     }
 
     @Test
@@ -121,6 +132,7 @@ class NotificationIT extends AbstractIntegrationTest {
             assertThat(new String(dead.value(), StandardCharsets.UTF_8)).isEqualTo("this is not json");
             assertThat(header(dead, KafkaHeaders.DLT_EXCEPTION_FQCN)).contains("DeserializationException");
             assertThat(header(dead, KafkaHeaders.DLT_ORIGINAL_TOPIC)).isEqualTo(BookingTopics.CONFIRMED);
+            assertThat(header(dead, KafkaHeaders.DLT_ORIGINAL_CONSUMER_GROUP)).isEqualTo("notification-service");
             // Same partition number as the original record (the header is a 4-byte int)
             assertThat(dead.partition()).isEqualTo(ByteBuffer.wrap(
                     dead.headers().lastHeader(KafkaHeaders.DLT_ORIGINAL_PARTITION).value()).getInt());

@@ -16,6 +16,10 @@ import org.springframework.stereotype.Component;
  * Consumes the booking topics, one listener per topic (each can be scaled, paused or given its own settings). Errors
  * propagate to the container's error handler ({@code KafkaConfig}): retry with backoff, then dead-letter topic.
  *
+ * <p>{@code idIsGroup = false}: by default a listener's {@code id} would also become its consumer group, splitting the
+ * service into three groups; all three share the configured {@code spring.kafka.consumer.group-id}
+ * ({@code notification-service}) instead.
+ *
  * <p>The record's {@code X-Correlation-Id} header (set by booking-service from the checkout request) goes into the
  * logging MDC, so this service's log lines can be matched with the request that caused them.
  */
@@ -30,17 +34,17 @@ public class BookingEventListener {
         this.notifications = notifications;
     }
 
-    @KafkaListener(id = "booking-confirmed", topics = BookingTopics.CONFIRMED)
+    @KafkaListener(id = "booking-confirmed", idIsGroup = false, topics = BookingTopics.CONFIRMED)
     void onConfirmed(ConsumerRecord<String, BookingEvent> record) {
         handle(record);
     }
 
-    @KafkaListener(id = "booking-cancelled", topics = BookingTopics.CANCELLED)
+    @KafkaListener(id = "booking-cancelled", idIsGroup = false, topics = BookingTopics.CANCELLED)
     void onCancelled(ConsumerRecord<String, BookingEvent> record) {
         handle(record);
     }
 
-    @KafkaListener(id = "booking-failed", topics = BookingTopics.FAILED)
+    @KafkaListener(id = "booking-failed", idIsGroup = false, topics = BookingTopics.FAILED)
     void onFailed(ConsumerRecord<String, BookingEvent> record) {
         handle(record);
     }
