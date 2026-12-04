@@ -58,19 +58,25 @@ variable in `.env.example`, copy the new lines across: `make` never overwrites a
 
 ### Run a service locally
 
-Services read secrets (`DB_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSWORD`) only from environment variables. They have
-no defaults, and a service refuses to start without them. Export `.env`, then run the service:
+Services read secrets (`DB_PASSWORD`, `JWT_SECRET`, `ADMIN_PASSWORD`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`) only from
+environment variables. They have no defaults, and a service refuses to start (or, for S3, to talk to storage) without
+them. Export `.env`, then run the service:
 
 ```bash
 set -a; . ./.env; set +a
 ./mvnw -pl common install -DskipTests     # once, so the service can resolve the shared module
 ./mvnw -pl auth-service spring-boot:run
+SPRING_PROFILES_ACTIVE=demo ./mvnw -pl catalog-service spring-boot:run   # "demo" seeds movies, theatres, shows
 ```
 
-| auth-service | URL |
-|---|---|
-| Swagger UI | http://localhost:8081/swagger-ui.html |
-| OpenAPI JSON | http://localhost:8081/v3/api-docs |
+| Service | Swagger UI | OpenAPI JSON |
+|---|---|---|
+| auth-service | http://localhost:8081/swagger-ui.html | http://localhost:8081/v3/api-docs |
+| catalog-service | http://localhost:8082/swagger-ui.html | http://localhost:8082/v3/api-docs |
+
+catalog-service also reads `REDIS_HOST`/`REDIS_PORT` (default `localhost:6379`), `S3_ENDPOINT` (default
+`http://localhost:9002`, MinIO), `S3_BUCKET` (`posters`), `S3_REGION` (`us-east-1`), `S3_PATH_STYLE` (`true`) and
+`CATALOG_TIME_ZONE` (`Asia/Kolkata`).
 
 ## Authentication
 
@@ -82,6 +88,18 @@ set -a; . ./.env; set +a
 - `POST /api/v1/auth/logout` revokes the session's refresh tokens. Access tokens already issued stay valid until
   they expire (at most 15 minutes): that is the trade-off for stateless verification.
 - Every error is an RFC 7807 `application/problem+json` body; clients branch on its `type`.
+
+## Catalog
+
+- **Browse without a token:** `GET /api/v1/movies` (filters `q`, `city`, `genre`, `language`, `date`; `page`,
+  `size` ≤ 50), `/api/v1/movies/{id}`, `/api/v1/movies/{id}/shows?city=&date=` (grouped by theatre),
+  `/api/v1/shows/{id}` (seat map with seat ids such as `A7`, and the price per category), `/api/v1/theatres`.
+- **Admin (ADMIN token)** creates movies, theatres, screens and shows on the same paths with `POST`/`PUT`/`DELETE`.
+  `PUT /api/v1/theatres/{t}/screens/{s}/layout` builds a seat map from rows, columns, a category per row, aisles
+  and gaps.
+- **Posters** go straight from the browser to S3/MinIO: request a presigned upload URL, `PUT` the image, confirm
+  the key. `GET /api/v1/movies/{id}/poster` redirects to a short-lived download URL.
+- Reads are cached in Redis as JSON, and admin writes evict the affected entries.
 
 ## How double-booking is prevented
 
