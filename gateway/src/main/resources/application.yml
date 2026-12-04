@@ -42,6 +42,10 @@ spring:
               disable: strict-transport-security
               # Modern advice: turn the legacy XSS auditor off (it caused leaks) and rely on CSP instead.
               xss-protection-header: "0"
+          websocket:
+            # SCG 5 refuses (403) a WebSocket upgrade whose Origin is neither the gateway's own origin nor listed here:
+            # protection against cross-site WebSocket hijacking. Same list as CORS (and booking's WS_ALLOWED_ORIGINS).
+            allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
           globalcors:
             cors-configurations:
               "[/**]":
