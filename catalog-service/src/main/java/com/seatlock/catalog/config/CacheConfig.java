@@ -37,6 +37,8 @@ import tools.jackson.databind.json.JsonMapper;
  *       configuration.</li>
  *   <li><b>Eviction uses SCAN, not KEYS:</b> {@code allEntries = true} must find a cache's keys; {@code KEYS} blocks
  *       the single-threaded Redis (which also holds booking's seat locks) while it walks every key.</li>
+ *   <li><b>Evictions wait for the commit</b> ({@code transactionAware}): evicting before the database transaction
+ *       commits would let a concurrent read re-cache the old row for a whole TTL.</li>
  *   <li><b>Redis trouble never breaks a read:</b> {@link LoggingCacheErrorHandler} logs cache errors (Redis down,
  *       full under {@code noeviction}, an unreadable entry) and the call falls through to PostgreSQL.</li>
  * </ul>
@@ -62,6 +64,7 @@ public class CacheConfig implements CachingConfigurer {
         return builder -> builder
                 .cacheWriter(RedisCacheWriter.nonLockingRedisCacheWriter(connectionFactory, BatchStrategies.scan(500)))
                 .disableCreateOnMissingCache()
+                .transactionAware()
                 .withCacheConfiguration(CacheNames.MOVIES,
                         cache(new JacksonJsonRedisSerializer<>(jsonMapper, moviePage), ttl.movies()))
                 .withCacheConfiguration(CacheNames.MOVIE,
