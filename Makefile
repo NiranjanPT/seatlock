@@ -4,7 +4,7 @@
 COMPOSE := docker compose
 MVNW    := ./mvnw -B
 
-.PHONY: help infra-up infra-down infra-ps build test
+.PHONY: help infra-up infra-down infra-ps build test run stop status smoke
 
 help: ## List the available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -31,3 +31,15 @@ build: ## Compile and package every module (tests skipped)
 
 test: ## Run unit tests (Surefire) and integration tests (Failsafe)
 	$(MVNW) verify
+
+run: ## Start all five services from their JARs (after `make build`); logs in .run/logs, e.g. LOG_FORMAT=json make run
+	scripts/run-local.sh start
+
+stop: ## Stop the services started by `make run` (SIGTERM: graceful shutdown)
+	scripts/run-local.sh stop
+
+status: ## Show which services run and whether they are ready
+	scripts/run-local.sh status
+
+smoke: ## End-to-end smoke test through the gateway (admin credentials from .env; BASE_URL to target another env)
+	@set -a; . ./.env; set +a; scripts/smoke.sh

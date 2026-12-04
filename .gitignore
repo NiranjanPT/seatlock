@@ -1,5 +1,7 @@
 # ---- Java / Maven
 target/
+# Local runs (scripts/run-local.sh): copied JARs, logs, pids
+.run/
 *.class
 *.log
 hs_err_pid*

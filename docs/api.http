@@ -1,0 +1,256 @@
+# SeatLock API walkthrough, through the gateway (VS Code "REST Client" extension: humao.rest-client).
+# Click "Send Request" above each request, top to bottom: later requests reuse ids and tokens from earlier responses
+# (# @name ... and {{name.response.body.$.field}}).
+#
+# The system starts EMPTY (CLAUDE.md decision 10): only the bootstrap admin exists. Section 1 is how the admin creates
+# a catalog: theatre → screen + seat layout → movie + poster → show (with category prices). Run it once to get real
+# data for frontend development; the user flow in section 2 then books seats in that show.
+#
+# Admin credentials are read from a .env file next to this file and are never written here. Once:
+#   ln -s ../.env docs/.env        (git-ignored, like every .env)
+#
+# Prerequisites: `make infra-up`, `make build`, `make run` (all five services; the gateway on :8080).
+# Automated version of the same journey: scripts/smoke.sh.
+
+@baseUrl = http://localhost:8080
+@adminEmail = {{$dotenv ADMIN_EMAIL}}
+@adminPassword = {{$dotenv ADMIN_PASSWORD}}
+# A new user per run of section 2: change the number to register again
+@userEmail = asha.rao+1@example.com
+@userPassword = correct-horse-battery
+
+###############################################################################################################
+# 1. ADMIN SETUP
+###############################################################################################################
+
+### 1.1 Admin login
+# @name adminLogin
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{adminEmail}}",
+  "password": "{{adminPassword}}"
+}
+
+### 1.2 Create a theatre
+# @name theatre
+POST {{baseUrl}}/api/v1/theatres
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "name": "Garden City Cinemas",
+  "city": "Bengaluru",
+  "address": "12 MG Road, Bengaluru 560001"
+}
+
+### 1.3 Add a screen to the theatre
+# @name screen
+POST {{baseUrl}}/api/v1/theatres/{{theatre.response.body.$.id}}/screens
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "name": "Audi 1"
+}
+
+### 1.4 Seat-layout builder: a grid of 8 rows (A = front) x 13 columns, one category per row. Column 7 is an aisle
+#     (empty in every row) and H1 a gap (a single empty cell), so rows have 12 seats numbered 1-12 left to right
+#     (numbers stay contiguous across the aisle) and row H has 11. 409 once the screen has shows.
+# @name layout
+PUT {{baseUrl}}/api/v1/theatres/{{theatre.response.body.$.id}}/screens/{{screen.response.body.$.id}}/layout
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "rows": 8,
+  "cols": 13,
+  "rowCategories": ["SILVER", "SILVER", "SILVER", "GOLD", "GOLD", "GOLD", "RECLINER", "RECLINER"],
+  "aisleColumns": [7],
+  "gaps": [{ "row": 8, "col": 1 }]
+}
+
+### 1.5 Create a movie
+# @name movie
+POST {{baseUrl}}/api/v1/movies
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "title": "Monsoon Signal",
+  "description": "A radio operator on the Konkan coast picks up a message from a ship that sank in 1961.",
+  "language": "Hindi",
+  "genres": ["Drama", "Mystery"],
+  "durationMinutes": 132,
+  "rating": "UA",
+  "releaseDate": "2026-11-20"
+}
+
+### 1.6 Poster, step 1: ask for a presigned upload URL (JPEG, PNG or WebP, at most 5 MB)
+# @name posterUpload
+POST {{baseUrl}}/api/v1/movies/{{movie.response.body.$.id}}/poster/upload-url
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "contentType": "image/png"
+}
+
+### 1.7 Poster, step 2: upload the file straight to object storage (MinIO locally, S3 on AWS), not through the API.
+#     The URL is signed for exactly this Content-Type and expires after 10 minutes.
+PUT {{posterUpload.response.body.$.uploadUrl}}
+Content-Type: image/png
+
+< ./sample-poster.png
+
+### 1.8 Poster, step 3: confirm, so the movie points at the uploaded object
+PUT {{baseUrl}}/api/v1/movies/{{movie.response.body.$.id}}/poster
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "key": "{{posterUpload.response.body.$.key}}"
+}
+
+### 1.9 Schedule a show, with its category prices (INR). Prices belong to the show: the same screen can be priced
+#     differently in the evening. Change startTime to a future time; it must not overlap another show on the screen.
+# @name show
+POST {{baseUrl}}/api/v1/shows
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "movieId": "{{movie.response.body.$.id}}",
+  "screenId": "{{screen.response.body.$.id}}",
+  "startTime": "2026-12-12T13:30:00Z",
+  "prices": {
+    "SILVER": 180.00,
+    "GOLD": 250.00,
+    "RECLINER": 450.00
+  }
+}
+
+###############################################################################################################
+# 2. USER FLOW
+###############################################################################################################
+
+### 2.1 Register (201, returns the profile; no tokens)
+POST {{baseUrl}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "name": "Asha Rao",
+  "email": "{{userEmail}}",
+  "password": "{{userPassword}}"
+}
+
+### 2.2 Log in: an access token (15 min) and a refresh token (7 days)
+# @name login
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{userEmail}}",
+  "password": "{{userPassword}}"
+}
+
+### 2.3 Browse movies (public: no token). Filters: q, city, genre, language, date (yyyy-MM-dd); page, size
+GET {{baseUrl}}/api/v1/movies?city=Bengaluru&page=0&size=20
+
+### 2.4 Movie details (public); posterUrl redirects to a short-lived download URL
+GET {{baseUrl}}/api/v1/movies/{{movie.response.body.$.id}}
+
+### 2.5 Showtimes of the movie on a day, grouped by theatre (public). Use the show's date.
+GET {{baseUrl}}/api/v1/movies/{{movie.response.body.$.id}}/shows?city=Bengaluru&date=2026-12-12
+
+### 2.6 Show details: movie, venue, seat layout and prices (public)
+GET {{baseUrl}}/api/v1/shows/{{show.response.body.$.id}}
+
+### 2.7 Live seat map: AVAILABLE / HELD / BOOKED per seat (needs a token)
+GET {{baseUrl}}/api/v1/shows/{{show.response.body.$.id}}/seats
+Authorization: Bearer {{login.response.body.$.accessToken}}
+
+### 2.8 Hold seats for 5 minutes (all or nothing; 409 if any is taken)
+# @name hold
+POST {{baseUrl}}/api/v1/shows/{{show.response.body.$.id}}/holds
+Authorization: Bearer {{login.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "seatIds": ["D6", "D8"]
+}
+
+### 2.9 Check out (mock payment; simulate SUCCESS or FAILURE). The Idempotency-Key makes a retry safe: one key per
+#     "Pay" click. 201 CONFIRMED with a ticket code; FAILURE → 402 and the seats are released.
+# @name checkout
+POST {{baseUrl}}/api/v1/bookings
+Authorization: Bearer {{login.response.body.$.accessToken}}
+Idempotency-Key: 3f1d2c9e-6b0a-4f4e-9a51-1c2d3e4f5a6b
+Content-Type: application/json
+
+{
+  "holdId": "{{hold.response.body.$.holdId}}",
+  "simulate": "SUCCESS"
+}
+
+### 2.10 Replay: the same key and body return the same booking, with Idempotent-Replayed: true (no second charge).
+#      Change the key above for a new checkout.
+POST {{baseUrl}}/api/v1/bookings
+Authorization: Bearer {{login.response.body.$.accessToken}}
+Idempotency-Key: 3f1d2c9e-6b0a-4f4e-9a51-1c2d3e4f5a6b
+Content-Type: application/json
+
+{
+  "holdId": "{{hold.response.body.$.holdId}}",
+  "simulate": "SUCCESS"
+}
+
+### 2.11 My bookings (newest first, paginated)
+GET {{baseUrl}}/api/v1/bookings/me?page=0&size=20
+Authorization: Bearer {{login.response.body.$.accessToken}}
+
+### 2.12 One booking, with the ticket code for the QR
+GET {{baseUrl}}/api/v1/bookings/{{checkout.response.body.$.bookingId}}
+Authorization: Bearer {{login.response.body.$.accessToken}}
+
+### 2.13 Cancel (until 2 h before the show): seats back on sale, refund recorded, cancellation email
+POST {{baseUrl}}/api/v1/bookings/{{checkout.response.body.$.bookingId}}/cancel
+Authorization: Bearer {{login.response.body.$.accessToken}}
+
+###############################################################################################################
+# 3. ADMIN ANALYTICS (ADMIN token; dates are calendar days in Asia/Kolkata)
+###############################################################################################################
+
+### 3.1 Revenue per day (CONFIRMED bookings only)
+GET {{baseUrl}}/api/v1/analytics/revenue/daily?from=2026-12-01&to=2026-12-31
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+
+### 3.2 Revenue per movie
+GET {{baseUrl}}/api/v1/analytics/revenue/movies?from=2026-12-01&to=2026-12-31
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+
+### 3.3 Occupancy % per show (or one show with ?showId=)
+GET {{baseUrl}}/api/v1/analytics/occupancy?showId={{show.response.body.$.id}}
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+
+###############################################################################################################
+# 4. TOKENS
+###############################################################################################################
+
+### 4.1 Refresh: a new token pair; the old refresh token stops working (rotation; reusing it revokes the family)
+# @name refresh
+POST {{baseUrl}}/api/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{login.response.body.$.refreshToken}}"
+}
+
+### 4.2 Log out: revokes the session's refresh tokens (always 204). The access token simply expires (15 min).
+POST {{baseUrl}}/api/v1/auth/logout
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refresh.response.body.$.refreshToken}}"
+}
