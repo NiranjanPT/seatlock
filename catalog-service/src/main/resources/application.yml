@@ -100,6 +100,19 @@ management:
       # /actuator/health/liveness and /actuator/health/readiness for Kubernetes probes
       probes:
         enabled: true
+      group:
+        # Liveness: is the JVM itself healthy? Never an external system: if the database is down, restarting every pod
+        # would not fix it, only add restart storms. A failed liveness probe means "kill and restart this container".
+        liveness:
+          include: livenessState
+          show-components: always
+        # Readiness: can this instance serve requests? Only the database is required. Redis is a cache whose errors fall
+        # through to PostgreSQL, and S3 only serves posters: listing them would take every pod out of the Service while
+        # it could still serve (a Redis blip would become a full outage).
+        # A failed readiness probe only stops traffic to this pod until it recovers.
+        readiness:
+          include: readinessState,db
+          show-components: always
   metrics:
     tags:
       # Every metric carries application="catalog-service", so one Grafana dashboard can filter by service

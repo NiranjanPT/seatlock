@@ -79,6 +79,18 @@ management:
       # /actuator/health/liveness and /actuator/health/readiness for Kubernetes probes
       probes:
         enabled: true
+      group:
+        # Liveness: is the JVM itself healthy? Never an external system: if the database is down, restarting every pod
+        # would not fix it, only add restart storms. A failed liveness probe means "kill and restart this container".
+        liveness:
+          include: livenessState
+          show-components: always
+        # Readiness: consuming Kafka is this service's job, and deduplication needs Redis. SMTP failures are retried and
+        # dead-lettered instead, so mail is not listed.
+        # A failed readiness probe only stops traffic to this pod until it recovers.
+        readiness:
+          include: readinessState,kafka,redis
+          show-components: always
   metrics:
     tags:
       # Every metric carries application="notification-service", so one Grafana dashboard can filter by service

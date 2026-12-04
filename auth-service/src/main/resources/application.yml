@@ -67,6 +67,17 @@ management:
       # /actuator/health/liveness and /actuator/health/readiness for Kubernetes probes
       probes:
         enabled: true
+      group:
+        # Liveness: is the JVM itself healthy? Never an external system: if the database is down, restarting every pod
+        # would not fix it, only add restart storms. A failed liveness probe means "kill and restart this container".
+        liveness:
+          include: livenessState
+          show-components: always
+        # Readiness: can this instance serve requests? auth cannot do anything without its database.
+        # A failed readiness probe only stops traffic to this pod until it recovers.
+        readiness:
+          include: readinessState,db
+          show-components: always
   metrics:
     tags:
       # Every metric carries application="auth-service", so one Grafana dashboard can filter by service

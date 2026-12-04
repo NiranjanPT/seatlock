@@ -22,6 +22,20 @@ class ActuatorEndpointsIT extends AbstractGatewayIT {
                 .expectStatus().isOk().expectBody().jsonPath("$.status").isEqualTo("UP");
     }
 
+    /** Neither probe depends on Redis or a backend: those failing must not take every gateway pod out of service. */
+    @Test
+    void probesListOnlyTheGatewaysOwnState() {
+        client.get().uri("/actuator/health/liveness").exchange().expectBody()
+                .jsonPath("$.components.length()").isEqualTo(1)
+                .jsonPath("$.components.livenessState.status").isEqualTo("UP");
+        client.get().uri("/actuator/health/readiness").exchange().expectBody()
+                .jsonPath("$.components.length()").isEqualTo(1)
+                .jsonPath("$.components.readinessState.status").isEqualTo("UP");
+        // Redis still shows in the overall health (dashboards, debugging)
+        client.get().uri("/actuator/health").exchange().expectBody()
+                .jsonPath("$.status").isEqualTo("UP");
+    }
+
     @Test
     void prometheusHasTheApplicationTagAndPerRouteMetrics() {
         client.get().uri("/api/v1/movies").exchange().expectStatus().isOk();

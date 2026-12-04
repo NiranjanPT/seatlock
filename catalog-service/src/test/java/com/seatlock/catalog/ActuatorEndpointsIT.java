@@ -2,6 +2,7 @@ package com.seatlock.catalog;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -17,14 +18,20 @@ class ActuatorEndpointsIT extends AbstractIntegrationTest {
                 .expectBody().jsonPath("$.status").isEqualTo("UP");
     }
 
+    /** Liveness never depends on an external system; readiness lists only what this service cannot work without. */
     @Test
-    void livenessAndReadinessProbesAreUp() {
-        client.get().uri("/actuator/health/liveness").exchange()
+    void livenessIsTheJvmOnlyAndReadinessIncludesTheDatabase() {
+        assertThat(probeComponents("/actuator/health/liveness")).containsOnlyKeys("livenessState");
+        assertThat(probeComponents("/actuator/health/readiness")).containsOnlyKeys("readinessState", "db");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> probeComponents(String path) {
+        Map<String, Object> body = client.get().uri(path).exchange()
                 .expectStatus().isOk()
-                .expectBody().jsonPath("$.status").isEqualTo("UP");
-        client.get().uri("/actuator/health/readiness").exchange()
-                .expectStatus().isOk()
-                .expectBody().jsonPath("$.status").isEqualTo("UP");
+                .expectBody(Map.class).returnResult().getResponseBody();
+        assertThat(body).containsEntry("status", "UP");
+        return (Map<String, Object>) body.get("components");
     }
 
     @Test
