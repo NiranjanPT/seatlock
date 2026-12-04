@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import software.amazon.awssdk.core.exception.SdkException;
 
 /**
  * Turns every error into an RFC 7807 {@code application/problem+json} body (same shape as auth-service). Extending
@@ -37,6 +38,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
     static final URI CONCURRENT_UPDATE = ProblemTypes.of("concurrent-update");
+    static final URI STORAGE_UNAVAILABLE = ProblemTypes.of("storage-unavailable");
 
     @ExceptionHandler(ResourceNotFoundException.class)
     ProblemDetail handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
@@ -71,6 +73,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 ex.getMostSpecificCause().getMessage());
         return problem(HttpStatus.CONFLICT, ProblemTypes.CONFLICT, "Conflict",
                 "The request conflicts with the current state of the catalog.", request);
+    }
+
+    /** S3/MinIO could not be reached or refused the call: a dependency problem, not a bug in the request. */
+    @ExceptionHandler(SdkException.class)
+    ProblemDetail handleStorage(SdkException ex, HttpServletRequest request) {
+        log.warn("Object storage call failed on {} {}: {}", request.getMethod(), request.getRequestURI(),
+                ex.getMessage());
+        return problem(HttpStatus.SERVICE_UNAVAILABLE, STORAGE_UNAVAILABLE, "Storage unavailable",
+                "Poster storage is temporarily unavailable. Please try again later.", request);
     }
 
     /** Raised by the security chain's entry point: no valid access token on a protected endpoint. */

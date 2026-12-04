@@ -1,0 +1,154 @@
+package com.seatlock.catalog.service;
+
+import com.seatlock.catalog.api.MovieMapper;
+import com.seatlock.catalog.api.dto.MovieResponse;
+import com.seatlock.catalog.api.dto.PosterUploadResponse;
+import com.seatlock.catalog.config.CacheNames;
+import com.seatlock.catalog.config.StorageProperties;
+import com.seatlock.catalog.domain.Movie;
+import java.net.URI;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Caching;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequest;
+
+/**
+ * Movie posters in S3/MinIO, uploaded and downloaded by the browser through presigned URLs, so this service never
+ * streams image bytes.
+ *
+ * <ol>
+ *   <li><b>Upload URL:</b> the admin asks for a URL for one content type; we presign a {@code PUT} to a fresh key
+ *       {@code movies/{movieId}/{uuid}.{ext}}. The signature covers the Content-Type, so the upload must use it.</li>
+ *   <li><b>Confirm:</b> a presigned PUT cannot limit the size or prove the upload happened, so the admin confirms the
+ *       key and we {@code HEAD} the object: it must exist, belong to this movie, be an allowed type and not exceed the
+ *       size limit. Only then does the movie point at it (and the previous poster is deleted).</li>
+ *   <li><b>Download:</b> {@code GET /api/v1/movies/{id}/poster} redirects to a short-lived presigned GET. The bucket
+ *       stays private, and cached movie JSON holds only that stable API path, never an expiring URL.</li>
+ * </ol>
+ */
+@Service
+public class PosterService {
+
+    private static final Logger log = LoggerFactory.getLogger(PosterService.class);
+
+    /** Allowed content types and the file extension used in the key. */
+    static final Map<String, String> ALLOWED_TYPES = Map.of(
+            "image/jpeg", "jpg",
+            "image/png", "png",
+            "image/webp", "webp");
+
+    private final MovieService movies;
+    private final MovieMapper mapper;
+    private final S3Client s3;
+    private final S3Presigner presigner;
+    private final StorageProperties properties;
+
+    public PosterService(MovieService movies, MovieMapper mapper, S3Client s3, S3Presigner presigner,
+            StorageProperties properties) {
+        this.movies = movies;
+        this.mapper = mapper;
+        this.s3 = s3;
+        this.presigner = presigner;
+        this.properties = properties;
+    }
+
+    @Transactional(readOnly = true)
+    public PosterUploadResponse createUploadUrl(UUID movieId, String contentType) {
+        movies.find(movieId);
+        String type = contentType.trim().toLowerCase(Locale.ROOT);
+        String extension = ALLOWED_TYPES.get(type);
+        if (extension == null) {
+            throw invalid("Unsupported poster type '" + contentType + "'; use one of " + ALLOWED_TYPES.keySet() + ".");
+        }
+        String key = keyPrefix(movieId) + UUID.randomUUID() + "." + extension;
+
+        PresignedPutObjectRequest presigned = presigner.presignPutObject(request -> request
+                .signatureDuration(properties.uploadUrlTtl())
+                .putObjectRequest(put -> put.bucket(properties.bucket()).key(key).contentType(type)));
+        return new PosterUploadResponse(presigned.url().toString(), "PUT", Map.of("Content-Type", type), key,
+                presigned.expiration());
+    }
+
+    /** Points the movie at an uploaded object after checking it really is a valid poster of this movie. */
+    @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.MOVIE, key = "#movieId"),
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW}, allEntries = true)})
+    public MovieResponse confirm(UUID movieId, String key) {
+        Movie movie = movies.find(movieId);
+        if (!key.startsWith(keyPrefix(movieId)) || key.contains("..")) {
+            throw invalid("The key does not belong to movie " + movieId + ".");
+        }
+        HeadObjectResponse head = head(key);
+        if (!ALLOWED_TYPES.containsKey(String.valueOf(head.contentType()).toLowerCase(Locale.ROOT))) {
+            deleteQuietly(key);
+            throw invalid("The uploaded object is not a JPEG, PNG or WebP image.");
+        }
+        if (head.contentLength() > properties.maxPosterSize().toBytes()) {
+            deleteQuietly(key);
+            throw invalid("The poster is larger than " + properties.maxPosterSize().toKilobytes() + " KB.");
+        }
+
+        String previous = movie.getPosterKey();
+        movie.setPosterKey(key);
+        if (previous != null && !previous.equals(key)) {
+            deleteQuietly(previous);
+        }
+        return mapper.toResponse(movie);
+    }
+
+    /** A short-lived presigned GET URL for the movie's poster. */
+    @Transactional(readOnly = true)
+    public URI downloadUrl(UUID movieId) {
+        Movie movie = movies.find(movieId);
+        if (movie.getPosterKey() == null) {
+            throw new ResourceNotFoundException("Poster of movie", movieId);
+        }
+        return URI.create(presigner.presignGetObject(request -> request
+                        .signatureDuration(properties.downloadUrlTtl())
+                        .getObjectRequest(get -> get.bucket(properties.bucket()).key(movie.getPosterKey())))
+                .url().toString());
+    }
+
+    private HeadObjectResponse head(String key) {
+        try {
+            return s3.headObject(request -> request.bucket(properties.bucket()).key(key));
+        } catch (NoSuchKeyException e) {
+            throw invalid("Nothing has been uploaded to this key yet (or the upload URL expired).");
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404) {
+                throw invalid("Nothing has been uploaded to this key yet (or the upload URL expired).");
+            }
+            throw e;
+        }
+    }
+
+    private void deleteQuietly(String key) {
+        try {
+            s3.deleteObject(request -> request.bucket(properties.bucket()).key(key));
+        } catch (SdkException e) {
+            // An orphaned object only costs storage; it must not fail the request
+            log.warn("Could not delete poster object {}: {}", key, e.getMessage());
+        }
+    }
+
+    private static String keyPrefix(UUID movieId) {
+        return "movies/" + movieId + "/";
+    }
+
+    private static InvalidRequestException invalid(String detail) {
+        return new InvalidRequestException("invalid-poster", "Invalid poster", detail);
+    }
+}

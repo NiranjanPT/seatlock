@@ -6,13 +6,18 @@ import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import com.seatlock.catalog.api.dto.PageResponse;
 import com.seatlock.catalog.service.MovieSearch;
 import com.seatlock.catalog.service.MovieService;
+import com.seatlock.catalog.service.PosterService;
 import com.seatlock.catalog.service.ShowService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.time.LocalDate;
+import java.time.Duration;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,10 +33,12 @@ public class MovieController {
 
     private final MovieService movies;
     private final ShowService shows;
+    private final PosterService posters;
 
-    public MovieController(MovieService movies, ShowService shows) {
+    public MovieController(MovieService movies, ShowService shows, PosterService posters) {
         this.movies = movies;
         this.shows = shows;
+        this.posters = posters;
     }
 
     /**
@@ -56,6 +63,19 @@ public class MovieController {
     @Operation(summary = "Movie details")
     public MovieResponse get(@PathVariable UUID id) {
         return movies.get(id);
+    }
+
+    /**
+     * Use as an {@code <img src>}: answers 302 with a short-lived presigned URL of the image in S3/MinIO. Browsers may
+     * reuse the redirect for a few minutes, well within the URL's validity.
+     */
+    @GetMapping("/{id}/poster")
+    @Operation(summary = "Redirect (302) to the movie's poster image", description = "404 if it has no poster.")
+    public ResponseEntity<Void> poster(@PathVariable UUID id) {
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(posters.downloadUrl(id))
+                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePrivate())
+                .build();
     }
 
     @GetMapping("/{id}/shows")

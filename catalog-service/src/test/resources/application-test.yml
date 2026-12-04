@@ -3,3 +3,8 @@
 seatlock:
   jwt:
     secret: test-only-jwt-secret-never-used-outside-tests-0123456789
+  storage:
+    s3:
+      # Small, so PosterUploadIT can exceed it without uploading megabytes. Endpoint and keys come from the MinIO
+      # container (TestcontainersConfiguration).
+      max-poster-size: 10KB

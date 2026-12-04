@@ -62,6 +62,19 @@
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
 
+        <!-- Posters: S3 presigned URLs (MinIO locally, AWS S3 in the cloud). Version from the AWS BOM in the parent. -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>s3</artifactId>
+            <exclusions>
+                <!-- Only the synchronous client is used (Apache 5 HTTP client); the async Netty client is dead weight -->
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>netty-nio-client</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
         <!-- Entity -> DTO mapping (processor configured in the parent POM) -->
         <dependency>
             <groupId>org.mapstruct</groupId>

@@ -50,6 +50,20 @@ seatlock:
   catalog:
     # The cinemas' time zone: "shows on 10 Dec" means 10 Dec here. Times are stored in UTC.
     time-zone: ${CATALOG_TIME_ZONE:Asia/Kolkata}
+  storage:
+    s3:
+      # Locally MinIO (docker compose, host port 9002). On AWS leave S3_ENDPOINT empty to use the real S3 endpoint.
+      endpoint: ${S3_ENDPOINT:http://localhost:9002}
+      bucket: ${S3_BUCKET:posters}
+      region: ${S3_REGION:us-east-1}
+      # MinIO needs path-style URLs (http://host/bucket/key); AWS S3 prefers virtual-hosted style (false)
+      path-style: ${S3_PATH_STYLE:true}
+      # Secrets: no defaults. Left empty, the AWS SDK's default chain is used (e.g. an IAM role on EC2/EKS).
+      access-key: ${S3_ACCESS_KEY:}
+      secret-key: ${S3_SECRET_KEY:}
+      upload-url-ttl: 10m
+      download-url-ttl: 15m
+      max-poster-size: 5MB
   cache:
     # How long a cached read may be served before it is reloaded. Admin writes evict entries immediately, so a TTL
     # only bounds staleness from changes made outside this service (or by a replica whose eviction was lost).

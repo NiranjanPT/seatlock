@@ -72,9 +72,18 @@ class MapperTest {
         MovieSummaryResponse summary = movieMapper.toSummary(movie);
 
         assertThat(response).isEqualTo(new MovieResponse(movie.getId(), "Orbit", "Space.", "English",
-                List.of("Sci-Fi", "Drama"), 128, "UA", LocalDate.of(2026, 11, 28)));
+                List.of("Sci-Fi", "Drama"), 128, "UA", LocalDate.of(2026, 11, 28), null));
         assertThat(summary.id()).isEqualTo(movie.getId());
         assertThat(summary.title()).isEqualTo("Orbit");
+        assertThat(summary.posterUrl()).isNull();
+    }
+
+    @Test
+    void posterUrlIsTheStableRedirectPathNotTheStorageKey() {
+        movie.setPosterKey("movies/" + movie.getId() + "/abc.png");
+
+        assertThat(movieMapper.toResponse(movie).posterUrl()).isEqualTo("/api/v1/movies/" + movie.getId() + "/poster");
+        assertThat(movieMapper.toSummary(movie).posterUrl()).isEqualTo("/api/v1/movies/" + movie.getId() + "/poster");
     }
 
     @Test

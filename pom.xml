@@ -50,6 +50,8 @@
         <!-- JWT (JOSE) library used by common's JwtService. Chosen over jjwt because it has no Jackson dependency
              (Boot 4 is on Jackson 3, jjwt-jackson still needs Jackson 2) and it is what Spring Security uses. -->
         <nimbus-jose-jwt.version>10.11</nimbus-jose-jwt.version>
+        <!-- AWS SDK for Java v2 (S3 presigned URLs for posters; MinIO locally, S3 on AWS) -->
+        <aws-sdk.version>2.59.16</aws-sdk.version>
         <!-- lombok.version (1.18.48, Java 25 ready) and testcontainers.version come from Spring Boot -->
     </properties>
 
@@ -60,6 +62,15 @@
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-dependencies</artifactId>
                 <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- AWS SDK v2 BOM: keeps every awssdk module (s3, auth, regions, http client) on one version -->
+            <dependency>
+                <groupId>software.amazon.awssdk</groupId>
+                <artifactId>bom</artifactId>
+                <version>${aws-sdk.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>

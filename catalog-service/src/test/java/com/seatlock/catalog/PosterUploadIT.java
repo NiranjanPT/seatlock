@@ -1,0 +1,185 @@
+package com.seatlock.catalog;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.seatlock.catalog.api.dto.MovieResponse;
+import com.seatlock.catalog.api.dto.PosterConfirmRequest;
+import com.seatlock.catalog.api.dto.PosterUploadRequest;
+import com.seatlock.catalog.api.dto.PosterUploadResponse;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.Arrays;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.client.RestTestClient;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+
+/**
+ * The poster flow end to end against a real MinIO ({@code seatlock/minio}): get a presigned URL, upload the bytes
+ * straight to MinIO the way a browser would, confirm, then follow the public redirect to download them again.
+ */
+class PosterUploadIT extends AbstractIntegrationTest {
+
+    /** Starts with the PNG signature; MinIO does not inspect the bytes, the declared Content-Type is what counts. */
+    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4};
+
+    @Autowired
+    private S3Client s3;
+
+    private final HttpClient http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
+
+    @BeforeEach
+    void createBucket() {
+        if (s3.listBuckets().buckets().stream().noneMatch(bucket -> bucket.name().equals("posters"))) {
+            s3.createBucket(request -> request.bucket("posters"));
+        }
+    }
+
+    private PosterUploadResponse uploadUrl(UUID movieId, String contentType) {
+        return client.post().uri("/api/v1/movies/{id}/poster/upload-url", movieId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new PosterUploadRequest(contentType))
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(PosterUploadResponse.class).returnResult().getResponseBody();
+    }
+
+    /** The browser's part: PUT the bytes to the presigned URL. */
+    private int put(PosterUploadResponse upload, String contentType, byte[] body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(upload.uploadUrl()))
+                .header("Content-Type", contentType)
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(body))
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    /** The admin's step 2: confirm the uploaded key. */
+    private RestTestClient.ResponseSpec confirm(UUID movieId, String key) {
+        return client.put().uri("/api/v1/movies/{id}/poster", movieId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new PosterConfirmRequest(key))
+                .exchange();
+    }
+
+    @Test
+    void uploadConfirmAndDownloadThroughTheRedirect() throws Exception {
+        MovieResponse movie = createMovie();
+        assertThat(movie.posterUrl()).isNull();
+
+        PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
+        assertThat(upload.method()).isEqualTo("PUT");
+        assertThat(upload.key()).startsWith("movies/" + movie.id() + "/").endsWith(".png");
+        assertThat(upload.headers()).containsEntry("Content-Type", "image/png");
+        assertThat(upload.uploadUrl()).contains("X-Amz-Signature=");
+        assertThat(put(upload, "image/png", PNG)).isEqualTo(200);
+
+        confirm(movie.id(), upload.key())
+                .expectStatus().isOk()
+                .expectBody().jsonPath("$.posterUrl").isEqualTo("/api/v1/movies/" + movie.id() + "/poster");
+
+        // Public: no token needed to see a poster
+        client.get().uri("/api/v1/movies/{id}", movie.id()).exchange()
+                .expectBody().jsonPath("$.posterUrl").isEqualTo("/api/v1/movies/" + movie.id() + "/poster");
+        HttpResponse<Void> redirect = http.send(
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/movies/" + movie.id()
+                        + "/poster")).build(), HttpResponse.BodyHandlers.discarding());
+        assertThat(redirect.statusCode()).isEqualTo(302);
+        String location = redirect.headers().firstValue("Location").orElseThrow();
+        HttpResponse<byte[]> image = http.send(HttpRequest.newBuilder(URI.create(location)).build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(image.statusCode()).isEqualTo(200);
+        assertThat(Arrays.equals(image.body(), PNG)).isTrue();
+    }
+
+    @Test
+    void replacingThePosterDeletesTheOldObject() throws Exception {
+        MovieResponse movie = createMovie();
+        PosterUploadResponse first = uploadUrl(movie.id(), "image/png");
+        put(first, "image/png", PNG);
+        confirm(movie.id(), first.key()).expectStatus().isOk();
+
+        PosterUploadResponse second = uploadUrl(movie.id(), "image/webp");
+        put(second, "image/webp", PNG);
+        confirm(movie.id(), second.key()).expectStatus().isOk();
+
+        assertThat(s3.headObject(r -> r.bucket("posters").key(second.key())).contentType()).isEqualTo("image/webp");
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(first.key())))
+                .isInstanceOf(NoSuchKeyException.class);
+    }
+
+    @Test
+    void uploadMustUseTheSignedContentType() throws Exception {
+        MovieResponse movie = createMovie();
+        PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
+
+        // The Content-Type is part of the signature: a different one is rejected by MinIO/S3 itself
+        assertThat(put(upload, "text/html", PNG)).isEqualTo(403);
+    }
+
+    @Test
+    void unsupportedContentTypeIsRejected() {
+        MovieResponse movie = createMovie();
+
+        client.post().uri("/api/v1/movies/{id}/poster/upload-url", movie.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new PosterUploadRequest("image/svg+xml"))
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:invalid-poster");
+    }
+
+    @Test
+    void confirmingWithoutAnUploadOrWithAnotherMoviesKeyIsRejected() {
+        MovieResponse movie = createMovie();
+        MovieResponse other = createMovie();
+        PosterUploadResponse upload = uploadUrl(movie.id(), "image/jpeg"); // never uploaded
+
+        confirm(movie.id(), upload.key())
+                .expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:invalid-poster");
+        confirm(other.id(), upload.key())
+                .expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.detail").value(d -> assertThat((String) d).contains("does not belong"));
+    }
+
+    @Test
+    void posterOverTheSizeLimitIsRejectedAndDeleted() throws Exception {
+        MovieResponse movie = createMovie();
+        PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
+        put(upload, "image/png", new byte[11 * 1024]); // test limit is 10 KB
+
+        confirm(movie.id(), upload.key())
+                .expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.detail").value(d -> assertThat((String) d).contains("larger than"));
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(upload.key())))
+                .isInstanceOf(NoSuchKeyException.class);
+    }
+
+    @Test
+    void movieWithoutAPosterHasNoRedirect() {
+        client.get().uri("/api/v1/movies/{id}/poster", createMovie().id())
+                .exchange()
+                .expectStatus().isNotFound();
+    }
+
+    @Test
+    void userRoleCannotRequestUploadUrls() {
+        client.post().uri("/api/v1/movies/{id}/poster/upload-url", createMovie().id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(userToken()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new PosterUploadRequest("image/png"))
+                .exchange()
+                .expectStatus().isForbidden();
+    }
+}
