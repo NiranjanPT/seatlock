@@ -84,6 +84,9 @@ container memory modest.
 7. **Gateway = Spring Cloud Gateway WebFlux variant** with `RedisRateLimiter`.
 8. **MinIO is built from source** (`infra/minio/Dockerfile`, tag `RELEASE.2025-10-15T17-29-55Z` → image `seatlock/minio:2025-10-15`)
    because upstream images are no longer pullable; Testcontainers uses this same image via `GenericContainer`, never `minio/minio`.
+10. **No seed/demo data in any environment, including local.** Every environment starts empty except the bootstrap admin
+    (`ADMIN_EMAIL`/`ADMIN_PASSWORD`), who creates theatre → screen + seat layout → movie + poster → show via the API.
+    Tests, `scripts/smoke.sh`, Playwright and k6 create their own data via the API and clean it up. Approved 4 Dec 2026 (P7).
 
 ## Conventions
 - Package root `com.seatlock.<service>`; layers: `api` (controllers, DTOs) / `domain` / `service` / `repository` / `config`.

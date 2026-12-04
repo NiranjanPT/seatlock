@@ -66,10 +66,14 @@ them. Export `.env`, then run the service:
 set -a; . ./.env; set +a
 ./mvnw -pl common install -DskipTests     # once, so the service can resolve the shared module
 ./mvnw -pl auth-service spring-boot:run
-SPRING_PROFILES_ACTIVE=demo ./mvnw -pl catalog-service spring-boot:run   # "demo" seeds movies, theatres, shows
+./mvnw -pl catalog-service spring-boot:run                               # starts EMPTY: see below
 ./mvnw -pl booking-service spring-boot:run                               # needs catalog-service running
 ./mvnw -pl gateway spring-boot:run                                       # the public entry point, :8080
 ```
+
+**The system starts empty** (CLAUDE.md decision 10): there is no demo or seed data anywhere, only the bootstrap admin
+from `ADMIN_EMAIL`/`ADMIN_PASSWORD`. Log in as the admin and create the catalog in this order: theatre → screen + seat
+layout → movie + poster → show (with category prices). The "Admin setup" section of `docs/api.http` does exactly that.
 
 | Service | Swagger UI | OpenAPI JSON |
 |---|---|---|

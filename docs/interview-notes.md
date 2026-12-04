@@ -196,17 +196,18 @@ finish importing before running `./mvnw`.
   which S3-compatible stores like MinIO may not support. Path-style URLs are also needed for MinIO.
 - **The Netty async HTTP client is excluded:** only the synchronous Apache client is used.
 
-**Demo data and tests**
-- **Demo data only exists under the `demo` profile,** so it can never touch a real environment by accident. It is
-  idempotent (skips if any movie exists, so a restart or second replica doesn't duplicate it). It goes through the
-  services, so it obeys the same rules as admin input.
+**Why the system starts empty, and how tests get data** (the P2 demo seeder was removed in P7, decision 10)
+- **No seed or demo data in any environment, local included.** Every environment starts with only the bootstrap admin
+  (`ADMIN_EMAIL`/`ADMIN_PASSWORD`), who creates theatre → screen + seat layout → movie + poster → show through the API.
+  - Fake data can never leak into a real environment, because no code path creates it.
+  - The admin flow is exercised from day one, exactly as a real operator will use it (`docs/api.http` is that script).
+  - Tests own their data: every IT builds its fixtures, `scripts/smoke.sh` creates and deletes its own catalog, and
+    Playwright/k6 (P18) will do the same through the admin API.
 - **Testcontainers use the same images as compose:** `postgres:18.7-alpine3.24`, `redis:8.12.0-alpine3.23`, and
   `seatlock/minio:2025-10-15` through `GenericContainer` (decision 8). MinIO's endpoint and keys are wired with a
   `DynamicPropertyRegistrar`.
 - **A test inserts an overlapping show with raw SQL** to prove the DB constraint holds even if the service check is
   bypassed.
-- **`DemoDataSeederIT` has its own profile set,** so Spring builds a separate context with its own empty database,
-  and its counts are exact.
 
 ### Deviations from plan
 - **`genres` is `varchar(30)[]`, not `text[]`:** Hibernate binds the filter value as `varchar[]`, and PostgreSQL has
