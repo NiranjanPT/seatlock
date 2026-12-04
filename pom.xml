@@ -56,6 +56,10 @@
              Jackson 2, so it cannot clash with Boot's versions. Latest stable; 4.x is still beta. -->
         <wiremock.version>3.13.2</wiremock.version>
         <!-- lombok.version (1.18.48, Java 25 ready) and testcontainers.version come from Spring Boot -->
+
+        <!-- JVM options for forked test JVMs. Empty here; a coverage agent (JaCoCo, P13) sets it and the test plugins
+             below append the Mockito agent with @{argLine}, so neither overwrites the other. -->
+        <argLine/>
     </properties>
 
     <dependencyManagement>
@@ -197,6 +201,36 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-failsafe-plugin</artifactId>
+                <configuration>
+                    <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
+                </configuration>
+            </plugin>
+
+            <!--
+              Mockito as a Java agent. Mockito's inline mock maker needs instrumentation; without an agent it attaches
+              itself at runtime, which JDK 21+ warns about and a future JDK will refuse (JEP 451, dynamic agent
+              loading). The documented fix: the dependency plugin's `properties` goal (phase initialize) exposes every
+              dependency's jar path as a property, e.g. ${org.mockito:mockito-core:jar}, and both test plugins pass it
+              as -javaagent. Modules without Mockito (common) override the argLine.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>dependency-jar-paths</id>
+                        <goals>
+                            <goal>properties</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
+                </configuration>
             </plugin>
         </plugins>
     </build>
