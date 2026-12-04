@@ -34,6 +34,10 @@ class InternalShowApiIT extends AbstractIntegrationTest {
         assertThat(info.movieId()).isEqualTo(movie.id());
         assertThat(info.theatreId()).isEqualTo(venue.theatre().id());
         assertThat(info.screenId()).isEqualTo(venue.screen().id());
+        assertThat(info.movieTitle()).isEqualTo(movie.title());
+        assertThat(info.theatreName()).isEqualTo(venue.theatre().name());
+        assertThat(info.city()).isEqualTo(venue.theatre().city());
+        assertThat(info.screenName()).isEqualTo(venue.screen().name());
         assertThat(info.startTime()).isEqualTo(show.startTime());
         assertThat(info.endTime()).isEqualTo(show.endTime());
         assertThat(info.seats()).hasSize(12)

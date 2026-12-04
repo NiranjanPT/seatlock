@@ -31,6 +31,10 @@ public class CatalogStub {
 
     public static final BigDecimal SILVER_PRICE = new BigDecimal("150.00");
     public static final BigDecimal GOLD_PRICE = new BigDecimal("250.00");
+    public static final String MOVIE_TITLE = "Orbit";
+    public static final String THEATRE_NAME = "Garden City Cinemas";
+    public static final String CITY = "Bengaluru";
+    public static final String SCREEN_NAME = "Screen 1";
 
     private final WireMockServer server;
     private final JsonMapper jsonMapper;
@@ -53,8 +57,8 @@ public class CatalogStub {
         for (int n = 1; n <= 5; n++) {
             seats.add(new SeatInfo("B" + n, "B", n, 2, n, SeatCategory.GOLD));
         }
-        ShowSeatingInfo show = new ShowSeatingInfo(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
-                UUID.randomUUID(), startTime, startTime.plus(2, ChronoUnit.HOURS), seats,
+        ShowSeatingInfo show = new ShowSeatingInfo(UUID.randomUUID(), UUID.randomUUID(), MOVIE_TITLE,
+                UUID.randomUUID(), THEATRE_NAME, CITY, UUID.randomUUID(), SCREEN_NAME, startTime, startTime.plus(2, ChronoUnit.HOURS), seats,
                 Map.of(SeatCategory.SILVER, SILVER_PRICE, SeatCategory.GOLD, GOLD_PRICE));
         server.stubFor(get(path(show.showId())).willReturn(okJson(jsonMapper.writeValueAsString(show))));
         return show;

@@ -69,7 +69,8 @@ class HoldServiceTest {
         service = new HoldService(catalog, seatInitializer, holds, showSeats, locks, closer, transaction, properties,
                 metrics, events, clock);
 
-        show = new ShowSeatingInfo(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+        show = new ShowSeatingInfo(UUID.randomUUID(), UUID.randomUUID(), "Orbit", UUID.randomUUID(), "Garden City",
+                "Bengaluru", UUID.randomUUID(), "Screen 1",
                 NOW.plus(Duration.ofDays(1)), NOW.plus(Duration.ofDays(1)).plus(Duration.ofHours(2)),
                 List.of(seat("A1", SeatCategory.SILVER), seat("A2", SeatCategory.SILVER),
                         seat("B1", SeatCategory.GOLD), seat("B2", SeatCategory.GOLD)),
@@ -192,8 +193,8 @@ class HoldServiceTest {
 
     @Test
     void aShowThatHasStartedCannotBeHeld() {
-        ShowSeatingInfo started = new ShowSeatingInfo(UUID.randomUUID(), show.movieId(), show.theatreId(),
-                show.screenId(), NOW, NOW.plus(Duration.ofHours(2)), show.seats(), show.prices());
+        ShowSeatingInfo started = new ShowSeatingInfo(UUID.randomUUID(), show.movieId(), show.movieTitle(),
+                show.theatreId(), show.theatreName(), show.city(), show.screenId(), show.screenName(), NOW, NOW.plus(Duration.ofHours(2)), show.seats(), show.prices());
         when(catalog.getSeating(started.showId())).thenReturn(started);
 
         assertThatThrownBy(() -> service.hold(userId, started.showId(), List.of("A1")))

@@ -51,8 +51,12 @@ public interface ShowMapper {
 
     @Mapping(target = "showId", source = "show.id")
     @Mapping(target = "movieId", source = "show.movie.id")
+    @Mapping(target = "movieTitle", source = "show.movie.title")
     @Mapping(target = "theatreId", source = "show.screen.theatre.id")
+    @Mapping(target = "theatreName", source = "show.screen.theatre.name")
+    @Mapping(target = "city", source = "show.screen.theatre.city")
     @Mapping(target = "screenId", source = "show.screen.id")
+    @Mapping(target = "screenName", source = "show.screen.name")
     @Mapping(target = "startTime", source = "show.startTime")
     @Mapping(target = "endTime", source = "show.endTime")
     @Mapping(target = "seats", source = "layout.seats")

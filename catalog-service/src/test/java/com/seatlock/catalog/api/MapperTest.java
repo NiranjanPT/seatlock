@@ -127,6 +127,10 @@ class MapperTest {
         assertThat(info.movieId()).isEqualTo(movie.getId());
         assertThat(info.theatreId()).isEqualTo(theatre.getId());
         assertThat(info.screenId()).isEqualTo(screen.getId());
+        assertThat(info.movieTitle()).isEqualTo("Orbit");
+        assertThat(info.theatreName()).isEqualTo("Garden City Cinemas");
+        assertThat(info.city()).isEqualTo(theatre.getCity());
+        assertThat(info.screenName()).isEqualTo(screen.getName());
         assertThat(info.seats()).extracting(SeatInfo::seatId).containsExactly("A1", "A2", "B1");
         assertThat(info.prices()).containsEntry(SeatCategory.GOLD, new BigDecimal("250.00"));
     }
