@@ -14,7 +14,12 @@ public class ConflictException extends RuntimeException {
         /** Something still references the resource (e.g. a movie with shows). */
         RESOURCE_IN_USE("resource-in-use", "Resource is in use"),
         /** The theatre already has a screen with this name. */
-        DUPLICATE_SCREEN("duplicate-screen", "Screen name already exists");
+        DUPLICATE_SCREEN("duplicate-screen", "Screen name already exists"),
+        /**
+         * The movie has shows, so its duration can no longer change: each show's stored end time (and with it the
+         * screen's no-overlap rule) was computed from the old duration.
+         */
+        DURATION_LOCKED("duration-locked", "Movie duration is locked");
 
         private final String slug;
         private final String title;

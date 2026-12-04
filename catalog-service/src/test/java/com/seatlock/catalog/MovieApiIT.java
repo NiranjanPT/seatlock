@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.seatlock.catalog.api.dto.MovieRequest;
 import com.seatlock.catalog.api.dto.MovieResponse;
 import com.seatlock.catalog.api.dto.PageResponse;
+import com.seatlock.catalog.api.dto.ShowDetailsResponse;
 import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import java.time.LocalDate;
 import java.util.List;
@@ -201,6 +202,62 @@ class MovieApiIT extends AbstractIntegrationTest {
                     .expectBody()
                     .jsonPath("$.title").isEqualTo("Renamed")
                     .jsonPath("$.language").isEqualTo("Tamil");
+        }
+
+        @Test
+        void durationOfAMovieWithShowsCannotChange() {
+            Venue venue = createVenue("City" + unique());
+            MovieResponse movie = createMovie();
+            UUID showId = createShow(movie.id(), venue.screen().id(), localTime(2, 10)).id();
+
+            client.put().uri("/api/v1/movies/{id}", movie.id())
+                    .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(withDuration(movie, 180))
+                    .exchange()
+                    .expectStatus().isEqualTo(409)
+                    .expectBody()
+                    .jsonPath("$.type").isEqualTo("urn:seatlock:problem:duration-locked");
+
+            // The show still ends 120 minutes after it starts
+            ShowDetailsResponse show = client.get().uri("/api/v1/shows/{id}", showId)
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectBody(ShowDetailsResponse.class).returnResult().getResponseBody();
+            assertThat(show.endTime()).isEqualTo(localTime(2, 12));
+        }
+
+        @Test
+        void otherFieldsOfAMovieWithShowsCanStillChange() {
+            Venue venue = createVenue("City" + unique());
+            MovieResponse movie = createMovie();
+            createShow(movie.id(), venue.screen().id(), localTime(2, 10));
+
+            client.put().uri("/api/v1/movies/{id}", movie.id())
+                    .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new MovieRequest("New title", null, "Hindi", List.of("Comedy"), 120, "A", null))
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectBody().jsonPath("$.title").isEqualTo("New title");
+        }
+
+        @Test
+        void durationOfAMovieWithoutShowsCanChange() {
+            MovieResponse movie = createMovie();
+
+            client.put().uri("/api/v1/movies/{id}", movie.id())
+                    .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(withDuration(movie, 180))
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectBody().jsonPath("$.durationMinutes").isEqualTo(180);
+        }
+
+        private MovieRequest withDuration(MovieResponse movie, int minutes) {
+            return new MovieRequest(movie.title(), movie.description(), movie.language(), movie.genres(), minutes,
+                    movie.rating(), movie.releaseDate());
         }
 
         @Test

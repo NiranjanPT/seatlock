@@ -87,6 +87,13 @@ public class MovieService {
             @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW}, allEntries = true)})
     public MovieResponse update(UUID id, MovieRequest request) {
         Movie movie = find(id);
+        // A show's end time is start + duration, stored so the database can refuse overlapping shows on a screen
+        // (ex_shows_screen_overlap). Changing the duration under existing shows would leave those end times stale and
+        // let a new show overlap one that now runs longer, so it is refused, like a layout change under shows.
+        if (movie.getDurationMinutes() != request.durationMinutes() && shows.existsByMovieId(id)) {
+            throw new ConflictException(ConflictException.Reason.DURATION_LOCKED,
+                    "Movie " + id + " has shows, so its duration can no longer change.");
+        }
         movie.update(request.title().trim(), request.description(), request.language().trim(),
                 Genres.normalise(request.genres()), request.durationMinutes(), request.rating(), request.releaseDate());
         // saveAndFlush: a stale @Version fails here, inside the method, instead of at commit
