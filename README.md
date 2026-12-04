@@ -68,6 +68,7 @@ set -a; . ./.env; set +a
 ./mvnw -pl auth-service spring-boot:run
 SPRING_PROFILES_ACTIVE=demo ./mvnw -pl catalog-service spring-boot:run   # "demo" seeds movies, theatres, shows
 ./mvnw -pl booking-service spring-boot:run                               # needs catalog-service running
+./mvnw -pl gateway spring-boot:run                                       # the public entry point, :8080
 ```
 
 | Service | Swagger UI | OpenAPI JSON |
@@ -89,6 +90,40 @@ directly, not the gateway), `HOLD_TTL` (`5m`), `MAX_SEATS_PER_HOLD` (`10`), `CAT
 notification-service (`./mvnw -pl notification-service spring-boot:run`) reads `KAFKA_BOOTSTRAP_SERVERS`,
 `REDIS_HOST`/`REDIS_PORT`, `MAIL_HOST`/`MAIL_PORT` (default `localhost:1025`, Mailpit; the inbox is at
 http://localhost:8025), `MAIL_FROM` and `MAIL_DISPLAY_ZONE` (`Asia/Kolkata`).
+
+## API gateway
+
+Clients talk only to the gateway on **:8080** (Spring Cloud Gateway, WebFlux). It routes by path and never exposes a
+service's internal API:
+
+| Path | Service | Token needed |
+|---|---|---|
+| `/api/v1/auth/**` | auth | no (register, login, refresh, logout) |
+| `/api/v1/users/**` | auth | yes |
+| `/api/v1/shows/*/seats/**`, `/api/v1/shows/*/holds/**` (matched **before** catalog's `/api/v1/shows/**`) | booking | yes |
+| `/api/v1/bookings/**`, `/api/v1/analytics/**` | booking | yes |
+| `/api/v1/movies/**`, `/api/v1/theatres/**`, `/api/v1/shows/**`, `/api/v1/admin/**` | catalog | GET/HEAD: no; writes: yes |
+| `/ws` (WebSocket upgrade) | booking | checked by booking at STOMP `CONNECT` |
+| `/internal/**` | never routed | 404 |
+
+- **JWT:** validated at the gateway with the shared `JWT_SECRET` (401 ProblemDetail when missing or invalid). The
+  `Authorization` header is forwarded unchanged and every service validates it again. Client-sent `X-User-*` headers
+  are removed; `X-User-Id` and `X-User-Roles` are set from the verified token.
+- **Rate limits** (Redis token buckets, per user id, or per client IP when anonymous): 20 req/s by default;
+  `POST` login/register 10/min per IP; `POST` holds and checkout 2/s per user. Over the limit → 429 ProblemDetail
+  with `Retry-After`; `X-RateLimit-Remaining` on every response.
+- **CORS** for `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`, keep it equal to booking's
+  `WS_ALLOWED_ORIGINS`). Request bodies are limited to 1 MB (413). Responses carry `X-Content-Type-Options`,
+  `X-Frame-Options` and friends.
+- **Errors** are `application/problem+json`: a backend that is down → 503, one that is too slow → 504.
+- **`X-Correlation-Id`:** kept if the client sends a valid one, otherwise generated, then forwarded, returned and
+  logged.
+
+Environment: `AUTH_SERVICE_URL`, `CATALOG_SERVICE_URL`, `BOOKING_SERVICE_URL` (default `http://localhost:808x`),
+`REDIS_HOST`/`REDIS_PORT`, `CORS_ALLOWED_ORIGINS`, `TRUSTED_PROXIES` (0; 1 behind an ingress), `MAX_REQUEST_SIZE`
+(`1MB`), `BACKEND_CONNECT_TIMEOUT_MS` (2000), `BACKEND_RESPONSE_TIMEOUT` (`10s`), `RATE_LIMIT_*` and `JWT_SECRET`.
+Metrics: `spring_cloud_gateway_requests_seconds{routeId, httpStatusCode}`. Design notes:
+[docs/interview-notes.md](docs/interview-notes.md#p6--api-gateway).
 
 ## Authentication
 
@@ -187,7 +222,8 @@ A2+A3) and a lost Redis key. Design notes and failure modes: [docs/interview-not
 
 ## Live seat updates
 
-Clients see seats change in real time over STOMP on a plain WebSocket (no SockJS) at `ws://<booking>/ws`.
+Clients see seats change in real time over STOMP on a plain WebSocket (no SockJS) at `ws://localhost:8080/ws`
+(through the gateway; `ws://<booking>/ws` directly).
 
 - **Connect:** send `Authorization: Bearer <access token>` as a header of the STOMP `CONNECT` frame. No token or a
   bad token gets an `ERROR` frame and the socket is closed. Browser origins are checked against

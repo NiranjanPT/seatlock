@@ -918,3 +918,248 @@ notification-service: @KafkaListener → validate → Redis SET NX (dedup) → T
   `seatlock_notifications_dead_lettered_total` increase. Add a small DLT-replay runbook or CLI.
 - **Scale:** CDC (Debezium) instead of polling; non-blocking retry topics; analytics from a pre-aggregated table or
   a separate store fed by the same events.
+
+## P6 – API gateway
+
+### Why, for interviews
+
+**The request path, in one picture**
+```
+client ──► :8080 gateway (Spring Cloud Gateway, WebFlux/Netty)
+  WebFilters (every request, also unmatched ones)
+    CorrelationIdWebFilter   keep a valid X-Correlation-Id or make one; Reactor Context → MDC; access log
+    PathGuardFilter          /internal/** → 404; "..", %2e, %2f, %5c, ";", "//" → 400
+    CORS (globalcors)        preflight answered here, never forwarded
+  route lookup (lowest order wins): ws 0 · booking seats/holds 10 · booking 20 · auth 30 · catalog 100
+  GlobalFilters (matched routes)
+     0  GatewayMetricsFilter (SCG)        spring_cloud_gateway_requests_seconds{routeId, httpStatusCode}
+     0  SecureHeaders (route filter)      nosniff, X-Frame-Options DENY, Referrer-Policy, CSP (no HSTS locally)
+   100  RequestSizeFilter                 > 1 MB → 413 (Content-Length or counted chunked bytes)
+   200  JwtAuthenticationFilter           route says token needed? none/invalid → 401; strip X-User-*; add from token
+   300  RateLimitFilter                   RedisRateLimiter bucket per policy+user/IP → 429 + Retry-After
+ 10000+ routing to http://auth|catalog|booking (connect 2 s, response 10 s) or ws:// for /ws
+  errors anywhere → ProblemDetailErrorHandler → application/problem+json (503 down, 504 slow, never a stack trace)
+```
+
+**Why a gateway at all, and why the services still check the JWT**
+- **One public door:** routing, TLS (later at the ingress), CORS, rate limits, request-size limits, security
+  headers and correlation ids live in one place, instead of five copies in five services. The frontend has one base
+  URL and the services can move, scale or split without the client noticing.
+- **Fail fast at the edge:** a request without a valid token never reaches a backend, so backends are not loaded
+  by junk and attackers learn less about them.
+- **Defence in depth (decision 6):** each service validates the same token again with the same `common`
+  `JwtService`. If someone bypasses the gateway (a misconfigured NetworkPolicy, a compromised pod calling another
+  service, a port-forward), they still need a valid signed token. "Trust the network" is the assumption zero-trust
+  designs drop.
+- **Cost:** HMAC-SHA256 verification of a short token takes microseconds, so doing it twice is noise compared with
+  the network hop. Downside of HS256: every verifier holds the signing key. RS256 plus a JWKS endpoint would let the
+  gateway and services verify without being able to mint tokens; that is the upgrade path.
+- **Why the gateway does not just pass `X-User-Id` and let services trust it:** that makes the gateway the only
+  security boundary; a single routing mistake would let anyone claim to be anyone.
+
+**Header stripping: why every `X-User-*` is removed**
+- Clients can send any header. If the gateway only *added* `X-User-Id`, a client could send its own `X-User-Roles:
+  ADMIN` next to it, and a service (or a future one, or a log pipeline) that reads the header would believe it.
+- So the gateway removes every header starting with `X-User-` in any letter case, on every route, including public
+  routes and the WebSocket handshake, and then sets `X-User-Id`/`X-User-Roles` only from a verified token.
+- The services ignore these headers anyway (they read the JWT). The headers are informational, never trusted.
+
+**Public vs protected is decided by the matched route**
+- Each route carries an access rule in its metadata: `PUBLIC` (auth), `PUBLIC_READS` (catalog: GET/HEAD open,
+  writes need a token), `HANDSHAKE` (/ws), default `AUTHENTICATED`. Missing or unknown metadata means
+  `AUTHENTICATED`: fail closed.
+- Why not a separate list of public path prefixes: `GET /api/v1/shows/{id}/seats` starts with catalog's public
+  `/api/v1/shows/`, but it is booking's and needs a token. With rules on routes, the same ordering that sends it to
+  booking also makes it protected, so the routing table and the security table cannot drift apart.
+- On a public route an invalid or expired token is not an error at the gateway: the request goes on as anonymous,
+  the header is forwarded, and the service decides. A stale token in the browser must not break browsing.
+
+**Route ordering (decision 1)**
+- Spring Cloud Gateway tries routes by `order` and takes the first match. Catalog's `/api/v1/shows/**` would also
+  match `/api/v1/shows/{id}/seats`, so booking's two nested routes have order 10 and catalog 100. A parameterized
+  IT checks 20 paths against the backend that actually received them, and another asserts the orders.
+- Routes are Java DSL, not YAML: ids, orders and metadata keys are constants shared with the filters and tests,
+  so a typo fails the build instead of silently opening a path.
+- Note: SCG's `default-filters` property only applies to property-defined routes; with the Java DSL each route
+  adds `SecureHeaders` explicitly (an IT caught this).
+
+**`/internal/**` is never reachable**
+- No route matches it, and `PathGuardFilter` returns 404 for it before route lookup, so even a future catch-all
+  route could not expose catalog's internal API (decision 4: booking calls it directly inside the cluster).
+- **Path confusion:** `/api/v1/shows/..%2f..%2finternal/v1/shows/x` matches catalog's public route at the gateway,
+  but a backend that decodes and normalises paths might serve `/internal/v1/shows/x`. Gateways and backends
+  disagreeing on what a path means is a classic bypass. Our API never needs dot segments, encoded slashes or
+  backslashes, `;` (matrix parameters, which Spring's matching ignores) or `//`, so they are rejected with 400.
+  The IT sends raw paths with the JDK HttpClient (no normalisation) and asserts that no backend saw anything.
+
+**Rate limiting: token bucket in Redis, key = user or IP**
+- **Algorithm:** `RedisRateLimiter`'s token bucket. Each request costs `requested-tokens`; `replenish-rate` tokens
+  per second refill the bucket up to `burst-capacity`. Bursts are allowed (a page load fires several calls) while
+  the sustained rate is capped. Read, refill and take happen in one Lua script, so the check is atomic and all
+  gateway replicas share one bucket. An in-memory limiter would give each replica its own budget (3 replicas = 3×
+  the limit).
+- **Key choice:**
+  - **Authenticated → user id:** many users share one IP (office NAT, mobile carrier CGNAT, a college network),
+    and one user can switch IPs. The user is the actor we want to limit.
+  - **Anonymous → client IP:** all we have. Login and register are anonymous by nature.
+  - The key is prefixed with the policy (`auth:ip:…`, `booking-writes:user:…`), because RedisRateLimiter's Redis key
+    is built from this string alone; without the prefix hammering login would drain the same user's browsing
+    bucket.
+- **Policies:** default 20/s, burst 40. Login/register 10 per minute per IP (1 token/s, cost 6, burst 60):
+  slows password guessing to 14,400 tries a day per IP, while a real user who mistypes twice never notices.
+  Holds and checkout 2/s per user, burst 5: holding seats is the scarce-resource operation a bot would abuse.
+- **Client IP and `X-Forwarded-For`:** XFF is a list any client can pre-fill. Only entries appended by our own
+  proxies are trustworthy, so `TRUSTED_PROXIES=0` (local) uses the TCP peer and ignores the header, and 1 (behind
+  one ingress) takes the last entry. Trusting the whole header would let an attacker get a fresh bucket per request
+  (an IT proves a spoofed XFF does not reset the bucket).
+- **Why call RedisRateLimiter from our own filter:** SCG's `RequestRateLimiter` filter answers with an empty 429.
+  Calling the same limiter keeps its Lua script but lets the refusal be a ProblemDetail with `Retry-After`
+  (ceil(cost / refill), e.g. 6 s for login), plus the `X-RateLimit-*` headers so polite clients can slow down early.
+- **Invalid tokens are refused before the rate limiter.** The JWT filter runs first so the limiter knows the user
+  id. A flood of bad tokens on protected routes therefore gets 401s without touching Redis. That is acceptable,
+  because HMAC verification is cheap and a rejected request costs the gateway very little. The production answer
+  to volumetric attacks is a WAF or ingress-level limit in front of the gateway (per-IP connection and request
+  limits), not the application limiter.
+- **Fail open on Redis outage (deliberate trade-off):** if Redis is unreachable RedisRateLimiter *allows* the
+  request and logs the error. Availability wins: a rate-limiter outage should not take the whole site down. The
+  cost is real: while Redis is down, the login brute-force protection is off too. Mitigations: alert on Redis
+  health and on gateway error logs; the ingress/WAF limit still applies; auth could add its own per-account lockout
+  (counter in its DB) for defence in depth.
+- **Granularity gotcha (found in tests):** the Lua script reads Redis `TIME` in whole seconds, so a test crossing a
+  second boundary gets one extra token. Test buckets cost 2 tokens at 1 token/s, so one boundary never buys a
+  request; the tests are deterministic.
+
+**CORS, and the WebSocket origin check**
+- The browser's same-origin policy blocks the React app on :5173 from reading responses from :8080 unless the
+  gateway says so. The gateway answers preflights itself (never forwarded, no token needed) for the allowed origins,
+  methods and headers (`Authorization`, `Content-Type`, `Idempotency-Key`, `X-Correlation-Id`), and exposes the
+  response headers JavaScript must read (`Location`, `X-Correlation-Id`, `Idempotent-Replayed`, `Retry-After`).
+- `allowCredentials=false`: the API uses a bearer header, not cookies, so CSRF does not apply and credentialed CORS
+  is not needed.
+- CORS is enforced by browsers only; it is not access control (curl ignores it). Authorization is the JWT.
+- WebSocket handshakes are not covered by CORS (no preflight). Spring Cloud Gateway 5 has its own allow-list
+  (`spring.cloud.gateway.server.webflux.websocket.allowed-origins`) against cross-site WebSocket hijacking, and
+  booking checks `WS_ALLOWED_ORIGINS` again. All three use the same list (`CORS_ALLOWED_ORIGINS`), and the WebSocket
+  IT found the SCG one: without it every cross-origin upgrade got a 403.
+
+**WebSocket proxying**
+- `/ws` is an ordinary route: SCG's `WebsocketRoutingFilter` sees `Upgrade: websocket`, switches the backend URI to
+  `ws://` and pipes frames both ways. The same `BOOKING_SERVICE_URL` serves HTTP and WebSocket.
+- **No token check at the gateway** for the handshake: browsers cannot add an `Authorization` header to a
+  WebSocket handshake. Booking authenticates the STOMP `CONNECT` frame (P4) and checks the `Origin`, which the
+  gateway forwards unchanged.
+- **No sticky sessions:** booking fans seat updates out through Redis pub/sub, so any replica can hold any socket.
+- Long-lived connections and timeouts: the 10 s response timeout applies to HTTP responses, not to an upgraded
+  connection; STOMP heart-beats (10 s) keep idle sockets alive through proxies. The ingress needs a read timeout
+  longer than the heart-beat interval (P14).
+
+**Body size limit and security headers**
+- **1 MB limit:** the API only takes small JSON bodies (posters go straight to S3/MinIO with a presigned URL, never
+  through the gateway), so a big body is a mistake or an attempt to tie up memory and bandwidth. Same rule as SCG's
+  `RequestSize` filter (`Content-Length` over the limit → refused before anything is read), but answered as a
+  ProblemDetail, and chunked bodies (no `Content-Length`) are counted while streaming and cut off at the limit.
+- **SecureHeaders:** `X-Content-Type-Options: nosniff` (no MIME sniffing of JSON into HTML), `X-Frame-Options:
+  DENY` (no clickjacking via iframes), `Referrer-Policy: no-referrer`, a CSP, `X-XSS-Protection: 0` (the legacy
+  XSS auditor is off; it caused leaks of its own). **HSTS is disabled locally:** sent over plain http to
+  `localhost` it would make browsers insist on https for that host. It is turned on where TLS terminates.
+
+**Correlation id in a reactive app**
+- In a servlet app one thread serves one request, so a ThreadLocal MDC works. In WebFlux a request hops between
+  Netty event-loop threads and each thread interleaves many requests, so an MDC value set at the start would leak
+  into other requests' logs or vanish.
+- The id lives in the **Reactor Context** (attached to the subscription). With
+  `spring.reactor.context-propagation=auto` and a registered `ThreadLocalAccessor`, Reactor copies it into the MDC
+  around each operator and clears it afterwards. Callbacks outside the chain (the access log at response commit, the
+  error handler) set the MDC explicitly from the exchange attribute.
+- Same validation rule as booking (`[A-Za-z0-9._-]{1,100}`): a client cannot inject newlines into logs or send
+  huge values. The id is forwarded to the backend, returned to the client and ends up in Kafka headers, so one
+  search finds a user action across the gateway, booking, Kafka and notification.
+
+**Errors and timeouts**
+- One `ErrorWebExceptionHandler` renders every failure as `application/problem+json` with a `urn:seatlock:problem:*`
+  type and the correlation id, the same shape as the services, so the frontend has one error format.
+- **Backend down** (connection refused, unknown host, connect timeout after 2 s) → 503 `service-unavailable` with
+  `Retry-After: 5`. **Backend too slow** (no response within 10 s) → 504 `gateway-timeout`. Neither leaks host
+  names, exception names or stack traces (asserted in an IT). Unknown errors → 500 with the stack trace in the log
+  only.
+- Without timeouts a hung backend would hold gateway connections until the client gives up; with them the gateway
+  fails fast and frees resources. A circuit breaker (Resilience4j) is the next step, so a dead backend is not
+  retried on every request.
+
+**Metrics, and a bug the smoke test found**
+- `spring.cloud.gateway.server.webflux.metrics.enabled=true` gives `spring_cloud_gateway_requests_seconds` with
+  `routeId` and `httpStatusCode`: request rate, error rate and latency per backend from the edge, plus our
+  `application="gateway"` tag.
+- **The bug:** after hammering login, Prometheus had no 429 series. `GatewayMetricsFilter` runs at order 0; our
+  filters ran at -300/-200/-100, so a refusal ended the chain before the metrics timer started. Every 401, 413 and
+  429 (the numbers you alert on for brute force) was invisible. Fix: our filters run at 100/200/300 (after metrics,
+  long before routing at 10000); an IT asserts the 401/413/429 series and fails with the old orders.
+- Lesson: "the filter works" (ITs green) is not "the filter is observable". Check the metrics in the smoke test.
+
+### Likely questions (short model answers)
+1. **"Why validate the JWT twice?"** Defence in depth: the gateway rejects early and cheaply; the services must not
+   trust the network, because anything that reaches them without the gateway would otherwise be trusted. HMAC
+   verification costs microseconds.
+2. **"How do you stop someone spoofing `X-User-Id`?"** The gateway strips every `X-User-*` header from the client on
+   every route and only sets them from a verified token; the services do not trust them anyway.
+3. **"Why rate-limit by user and not by IP?"** NAT and carrier-grade NAT put many users behind one IP, and users
+   change IPs; the user id is the real actor. Anonymous endpoints like login only have the IP, so they are limited per
+   IP, with a much stricter bucket. Behind a proxy only the proxy-appended `X-Forwarded-For` entry is trusted.
+4. **"What happens if Redis dies?"** The limiter fails open: requests pass and errors are logged. The site stays up,
+   but brute-force protection is off until Redis is back, so you alert on it and keep a WAF/ingress limit in front.
+   Holds still work (booking falls back to its DB guard, P3).
+5. **"How does the WebSocket go through the gateway, and how is it authenticated?"** SCG proxies the upgrade on a
+   normal route. The handshake is not token-checked (browsers cannot set headers on it); booking authenticates the
+   STOMP CONNECT frame and checks Origin. The gateway checks Origin too, and Redis pub/sub makes sticky sessions
+   unnecessary.
+6. **"Why does route order matter?"** First match wins, and `/api/v1/shows/**` (catalog) also matches
+   `/api/v1/shows/{id}/seats` (booking). Booking's routes have a lower order, and access rules hang off the matched
+   route, so ordering and security stay consistent.
+7. **"How is `/internal` protected?"** Not routed, plus a guard before route lookup that 404s it and rejects
+   ambiguous paths (`..`, encoded slashes) that a backend might normalise into it. In Kubernetes a NetworkPolicy
+   would also allow only booking to reach catalog's internal port.
+8. **"Spring Cloud Gateway WebFlux vs the MVC variant?"** WebFlux/Netty is non-blocking: a few threads hold
+   thousands of slow or long-lived connections (WebSockets), which suits a proxy that mostly waits on I/O, and
+   `RedisRateLimiter` exists only there (decision 7). The cost is reactive code (ThreadLocals such as the MDC need
+   context propagation).
+
+### Deviations from plan
+- **`/api/v1/auth/logout` is public** like register/login/refresh: auth-service authorises it with the refresh token,
+  and a client with an expired access token must still be able to log out.
+- **`/api/v1/admin/**` is routed to catalog** although no endpoint lives there today (admin CRUD uses the same paths
+  as the reads, with POST/PUT/DELETE).
+- **413 comes from our `RequestSizeFilter`,** not SCG's `RequestSize` filter: same rule, but a ProblemDetail, and it
+  also counts chunked bodies.
+- **SecureHeaders is added per route in the Java DSL:** SCG's `default-filters` property does not apply to Java DSL
+  routes. The gateway's own refusals (401/413/429 ProblemDetails) do not get these headers: SCG adds them only when the
+  chain completes successfully.
+- **`CORS_ALLOWED_ORIGINS`** is the gateway's variable; booking keeps `WS_ALLOWED_ORIGINS`. Helm (P14) sets both from
+  one value. It also feeds SCG's WebSocket origin allow-list.
+- **Filter orders 100/200/300** instead of negative orders (the metrics bug above).
+
+### Gotchas
+- **SCG 5 WebSocket origins:** WebSocket upgrades from any origin other than the gateway's own are refused with 403
+  unless `spring.cloud.gateway.server.webflux.websocket.allowed-origins` lists the origin. Found by
+  `WebSocketProxyIT`.
+- **Python `websocket-client` sends its own `Origin`** if you pass `Origin:` in the raw header list: two Origin
+  headers, and booking checked the first (the gateway's own URL) → 403. Browsers send exactly one. Use
+  `run_forever(origin=...)`.
+- **Don't rebuild the JARs while smoke-testing them:** `./mvnw clean verify` replaced `gateway/target/*.jar` under the
+  running gateway. Spring Boot's loader reads classes lazily from the jar path, so the old process later hit EOFs
+  and hung on shutdown. Copy the JARs elsewhere for long-running manual tests.
+
+### Follow-ups
+- **P7:** correlation id in every service's log pattern (booking has it in the MDC but does not print it yet);
+  OpenAPI aggregated at the gateway; a Resilience4j circuit breaker per route.
+- **P14 (Helm/K8s):**
+  - `TRUSTED_PROXIES=1` behind the ingress.
+  - `CORS_ALLOWED_ORIGINS` and `WS_ALLOWED_ORIGINS` from one Helm value.
+  - HSTS on where TLS terminates.
+  - Ingress `proxy-body-size` ≥ 1 MB, and a WebSocket read timeout above the 10 s heart-beat.
+  - A NetworkPolicy so only booking reaches catalog.
+- **P15:** alert on the rate of `spring_cloud_gateway_requests_seconds_count{httpStatusCode="429"}` (abuse) and
+  `{httpStatusCode=~"503|504"}` (backend down/slow), and on Redis being down (fail-open).
+- **P18 (k6):** `booking-writes` allows 2 requests/s per user. A load test must use many test users (or a load-test
+  profile with higher `RATE_LIMIT_BOOKING_*` limits), or it measures 429s instead of throughput.
+- **Later:** RS256 + JWKS so verifiers cannot mint tokens; per-account login lockout in auth as a second
+  brute-force layer.
