@@ -1352,8 +1352,7 @@ client ─X-Correlation-Id?─► gateway: keep if [A-Za-z0-9._-]{1,100}, else U
   mid-test.
 
 ### Follow-ups
-- **Redis hangs beyond booking:** the gateway's rate limiter (+4 s per request) and catalog's cache (+2 s per read)
-  should get the same short-circuit: a breaker, or much shorter command timeouts for those clients.
+- **Redis hangs beyond booking:** done in P7.1 (below).
 - **P13:** `scripts/smoke.sh` after deploy needs `ADMIN_EMAIL`/`ADMIN_PASSWORD` from Jenkins credentials, plus `jq`
   on the agent.
 - **P14:**
@@ -1364,3 +1363,77 @@ client ─X-Correlation-Id?─► gateway: keep if [A-Za-z0-9._-]{1,100}, else U
   the JSON fields.
 - **P18:** Playwright starts from an empty system (admin creates theatre/screen/movie/show, then a user books); k6
   creates its own data via the admin API.
+
+## P7.1 – Redis resilience everywhere
+
+### Why, for interviews
+
+**The problem left over from P7**
+- Only booking had a breaker. With Redis paused, every request through the gateway paid the rate limiter's Redis
+  timeout, and every catalog read paid the cache's.
+- The P7 measurement "GET /movies 4.1 s" was two costs added together: gateway 2 s + catalog 2 s.
+
+**One pattern, three services**
+- The same `redis` breaker in gateway, catalog and booking: same `seatlock.redis.circuit-breaker.*` keys,
+  `REDIS_BREAKER_WAIT`, metric `resilience4j_circuitbreaker_state{name="redis"}` and WARN line on every state change.
+  One Grafana panel and one alert rule cover all three, split by the `application` tag.
+- The config class is copied per service rather than shared from `common`. Decision 6 keeps `common` framework-neutral,
+  the same reason each service has its own `CorrelationIdFilter`.
+
+**Gateway: fail open, but fast**
+- Rate limiting already failed open (decision from P6): an outage of the limiter must not take the site down.
+- **Gotcha:** SCG's `RedisRateLimiter` catches Redis errors itself and answers "allowed, `X-RateLimit-Remaining: -1`".
+  A breaker wrapped around it would only ever see successes.
+- So inside the Reactor breaker operator that `-1` answer becomes a `DataAccessException` (a failure for the breaker),
+  and outside it becomes the fail-open answer.
+  - The Lua script never returns a negative count, so `-1` cannot be a real answer.
+  - The IT pins this, so an SCG upgrade that changes the behaviour fails a test instead of silently disabling the
+    breaker.
+- Redis command timeout 2 s → 500 ms (`REDIS_COMMAND_TIMEOUT`). A token-bucket call takes about 1 ms, so 500 ms is
+  generous, and it bounds what a request pays before the breaker opens. Slow-call threshold 250 ms.
+- **Trade-off to say out loud:** while the breaker is open nothing is rate limited, the login brute-force limit
+  included. The mitigation is to alert on the open state; account lockout in auth would be the next layer.
+
+**Catalog: skip the cache, never serve stale**
+- **Where the breaker sits:** at the `RedisCacheWriter`, the layer under every cache. The cache manager is
+  transaction-aware: evictions run *after the DB commit* in a transaction callback, where a `CacheErrorHandler` or a
+  `Cache` decorator never sees them.
+- **Behaviour:** Redis failing or skipped means a read is a miss (PostgreSQL answers) and a write is dropped. An admin
+  write during an outage still returns 200.
+- **Stale data:**
+  - An eviction skipped during the outage would leave the old entry in Redis once it is back, served until its TTL.
+  - The writer remembers which caches lost an eviction. The first Redis call permitted afterwards (the half-open
+    trial) clears those caches completely, *before* it runs.
+  - The remaining gap: the replica dies before Redis returns. The TTL (2–30 min) bounds that.
+- **Second gotcha, found by the manual check:** with Lettuce, Spring Data Redis 4 sends cache puts, evictions and
+  clears fire-and-forget. That had two consequences:
+  - The recovery clear was still in flight when the read behind it ran: one stale read.
+  - A failed eviction was never reported at all.
+  - Fix: `immediateWrites()`. Every write's outcome now goes through the breaker, at about 1 ms per put while
+    healthy. Afterwards: 3 outages, 90 reads after recovery, 0 stale.
+
+### Likely questions (short model answers)
+1. **"Why not just shorter timeouts?"** A short timeout makes each failure cheaper; a breaker makes it free after a
+   few, gives you a state to alert on, and detects recovery with a handful of trial calls. The gateway uses both.
+2. **"Why does the gateway fail open but booking keeps its DB guard?"** Different things are at stake: the gateway's
+   Redis only protects capacity, so allowing traffic is safe; booking's Redis is one of two double-booking layers, so
+   it falls back to the other layer (DB optimistic locking), never to "no check".
+3. **"How do you know the cache is not stale after an outage?"** Lost evictions are tracked per cache and replayed as
+   a full clear before Redis is used again; the IT renames a movie during the outage and asserts no read ever shows
+   the old title.
+4. **"What surprised you?"** Two libraries hid failures from the breaker: SCG swallowing Redis errors, and Spring
+   Data Redis writing asynchronously. In both cases the tests had to prove the breaker actually sees the failure, not
+   just that requests stay green.
+
+### Gotchas
+- **`docker pause` replays commands on unpause:** commands that timed out on the client were already on the socket,
+  and Redis runs them when it resumes. Two booking seat locks appeared after the unpause. They were harmless: the
+  values are the real hold ids, and they expire with the hold.
+- **The breaker opens after the minimum number of calls, not requests:** with synchronous writes a catalog read
+  makes 2 Redis calls (get, put), so the first 2–3 reads of an outage are slow (about 4 s each through the gateway),
+  then about 10 ms.
+
+### Follow-ups
+- catalog's Redis timeout is still 2 s; 500 ms (as in the gateway) would cut those first reads to about 1 s.
+- P15: one alert rule `resilience4j_circuitbreaker_state{name="redis",state="open"} == 1` for > 1 min, by
+  `application`.
