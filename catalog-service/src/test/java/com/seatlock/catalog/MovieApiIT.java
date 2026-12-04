@@ -108,6 +108,16 @@ class MovieApiIT extends AbstractIntegrationTest {
         }
 
         @Test
+        void moviesWithoutAReleaseDateComeLast() {
+            String language = "Lang" + unique();
+            createMovie(new MovieRequest("Undated", null, language, List.of("Drama"), 100, null, null));
+            createMovie(new MovieRequest("Older", null, language, List.of("Drama"), 100, null, LocalDate.of(2025, 1, 1)));
+            createMovie(new MovieRequest("Newer", null, language, List.of("Drama"), 100, null, LocalDate.of(2026, 1, 1)));
+
+            assertThat(titles(search("language=" + language))).containsExactly("Newer", "Older", "Undated");
+        }
+
+        @Test
         void pageSizeAbove50Returns400() {
             client.get().uri("/api/v1/movies?size=500")
                     .exchange()
