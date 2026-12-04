@@ -4,6 +4,7 @@ import com.seatlock.catalog.api.dto.MovieResponse;
 import com.seatlock.catalog.api.dto.MovieShowtimesResponse;
 import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import com.seatlock.catalog.api.dto.PageResponse;
+import com.seatlock.catalog.service.CatalogTime;
 import com.seatlock.catalog.service.MovieSearch;
 import com.seatlock.catalog.service.MovieService;
 import com.seatlock.catalog.service.PosterService;
@@ -42,10 +43,13 @@ public class MovieController {
     private final ShowService shows;
     private final PosterService posters;
 
-    public MovieController(MovieService movies, ShowService shows, PosterService posters) {
+    private final CatalogTime time;
+
+    public MovieController(MovieService movies, ShowService shows, PosterService posters, CatalogTime time) {
         this.movies = movies;
         this.shows = shows;
         this.posters = posters;
+        this.time = time;
     }
 
     /**
@@ -92,6 +96,9 @@ public class MovieController {
             @PathVariable UUID id,
             @RequestParam(required = false) @Size(max = MAX_FILTER_LENGTH) String city,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
-        return shows.showtimes(id, city == null || city.isBlank() ? null : city.trim(), date);
+        // "No date" means today in the cinemas' time zone. Resolved here, before the cached call, so the cache key
+        // always holds a real date: a key "date=" would keep serving yesterday's list for a while after midnight.
+        return shows.showtimes(id, city == null || city.isBlank() ? null : city.trim(),
+                date != null ? date : time.today());
     }
 }

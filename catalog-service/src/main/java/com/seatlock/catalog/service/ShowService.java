@@ -25,6 +25,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.cache.annotation.CacheEvict;
@@ -84,8 +85,10 @@ public class ShowService {
     }
 
     /**
-     * The movie's shows that have not started yet on {@code date} (default: today), optionally in one city,
-     * grouped by theatre.
+     * The movie's shows that have not started yet on {@code date}, optionally in one city, grouped by theatre.
+     *
+     * @param date a local date in the catalog time zone; required (the controller resolves "today"), because it is
+     *             part of the cache key
      */
     @Cacheable(cacheNames = CacheNames.MOVIE_SHOWS,
             key = "T(com.seatlock.catalog.service.CacheKeys).showtimes(#movieId, #city, #date)")
@@ -93,7 +96,7 @@ public class ShowService {
         if (!movies.existsById(movieId)) {
             throw new ResourceNotFoundException("Movie", movieId);
         }
-        LocalDate day = date != null ? date : time.today();
+        LocalDate day = Objects.requireNonNull(date, "date");
         CatalogTime.Window window = time.upcomingOn(day);
         List<Show> found = city == null
                 ? shows.findForMovie(movieId, window.from(), window.until())

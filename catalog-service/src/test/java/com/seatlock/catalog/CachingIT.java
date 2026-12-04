@@ -10,6 +10,7 @@ import com.seatlock.catalog.api.dto.ShowRequest;
 import com.seatlock.catalog.api.dto.ShowResponse;
 import com.seatlock.catalog.api.dto.TheatreRequest;
 import com.seatlock.common.catalog.ShowSeatingInfo;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -99,6 +100,19 @@ class CachingIT extends AbstractIntegrationTest {
         assertThat(redis.keys("catalog::movies:v1::q=" + word.toLowerCase() + "*")).isEmpty();
         assertThat(redis.hasKey("catalog::movies:v1::q=&city=" + city.toLowerCase()
                 + "&genre=Drama&language=&date=&page=0&size=20")).isTrue();
+    }
+
+    @Test
+    void showtimesWithoutADateAreCachedUnderTodaysDate() {
+        MovieResponse movie = createMovie();
+        LocalDate before = LocalDate.now(CINEMA_ZONE);
+
+        client.get().uri("/api/v1/movies/{id}/shows", movie.id()).exchange().expectStatus().isOk();
+
+        LocalDate after = LocalDate.now(CINEMA_ZONE); // the same, unless the request crossed midnight
+        assertThat(redis.hasKey("catalog::movie-shows:v1::" + movie.id() + "&city=&date=" + before)
+                || redis.hasKey("catalog::movie-shows:v1::" + movie.id() + "&city=&date=" + after)).isTrue();
+        assertThat(redis.hasKey("catalog::movie-shows:v1::" + movie.id() + "&city=&date=")).isFalse();
     }
 
     @Test
