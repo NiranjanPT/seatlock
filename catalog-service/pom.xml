@@ -61,6 +61,19 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
+        <!--
+          Circuit breaker around the cache's Redis calls (same "redis" breaker as booking and gateway): while Redis is
+          down the cache is skipped at once and reads go straight to PostgreSQL, instead of each waiting for the 2 s
+          Redis timeout. Core + Micrometer binder (state and call metrics).
+        -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-micrometer</artifactId>
+        </dependency>
 
         <!-- Posters: S3 presigned URLs (MinIO locally, AWS S3 in the cloud). Version from the AWS BOM in the parent. -->
         <dependency>
@@ -117,6 +130,12 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Waiting for the circuit breaker to close again in RedisCacheCircuitBreakerIT -->
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

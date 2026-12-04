@@ -36,6 +36,8 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      # A cache command that takes longer fails and the read falls back to PostgreSQL; after a few such failures the
+      # "redis" circuit breaker skips Redis entirely (CircuitBreakingRedisCacheWriter)
       timeout: 2s
   cache:
     # Caches, TTLs and JSON serialisation are defined in CacheConfig (seatlock.cache.ttl below)
@@ -68,6 +70,18 @@ seatlock:
       upload-url-ttl: 10m
       download-url-ttl: 15m
       max-poster-size: 5MB
+  redis:
+    # Circuit breaker for the cache's Redis calls (RedisCircuitBreakerConfig), same keys as booking and the gateway.
+    # Opens when at least half of the last 10 calls (and at least 5) failed or took 1 s or more; then Redis is skipped
+    # for 10 s (reads go straight to PostgreSQL, nothing is cached), and 2 trial calls decide whether to close.
+    circuit-breaker:
+      sliding-window-size: 10
+      minimum-number-of-calls: 5
+      failure-rate-threshold: 50
+      slow-call-duration-threshold: 1s
+      slow-call-rate-threshold: 50
+      wait-in-open-state: ${REDIS_BREAKER_WAIT:10s}
+      permitted-calls-in-half-open-state: 2
   cache:
     # How long a cached read may be served before it is reloaded. Admin writes evict entries immediately, so a TTL
     # only bounds staleness from changes made outside this service (or by a replica whose eviction was lost).

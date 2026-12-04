@@ -6,6 +6,7 @@ import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import com.seatlock.catalog.api.dto.PageResponse;
 import com.seatlock.catalog.api.dto.ShowDetailsResponse;
 import com.seatlock.common.catalog.ShowSeatingInfo;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import java.time.Duration;
 import org.springframework.boot.cache.autoconfigure.RedisCacheManagerBuilderCustomizer;
 import org.springframework.cache.annotation.CachingConfigurer;
@@ -39,8 +40,12 @@ import tools.jackson.databind.json.JsonMapper;
  *       the single-threaded Redis (which also holds booking's seat locks) while it walks every key.</li>
  *   <li><b>Evictions wait for the commit</b> ({@code transactionAware}): evicting before the database transaction
  *       commits would let a concurrent read re-cache the old row for a whole TTL.</li>
- *   <li><b>Redis trouble never breaks a read:</b> {@link LoggingCacheErrorHandler} logs cache errors (Redis down,
- *       full under {@code noeviction}, an unreadable entry) and the call falls through to PostgreSQL.</li>
+ *   <li><b>Redis trouble never breaks or slows a request:</b> every Redis command goes through the {@code redis}
+ *       circuit breaker ({@link CircuitBreakingRedisCacheWriter}). A failed or skipped read is a miss and PostgreSQL
+ *       answers; after a few failures the breaker opens and Redis is not even tried. Evictions skipped meanwhile clear
+ *       the affected caches as soon as Redis answers again, so no stale entry survives the outage.</li>
+ *   <li><b>Unreadable entries</b> (e.g. a value this code cannot deserialise) are not Redis outages and do not count
+ *       for the breaker: {@link LoggingCacheErrorHandler} logs them and the call falls through to PostgreSQL.</li>
  * </ul>
  */
 @Configuration(proxyBeanMethods = false)
@@ -57,12 +62,14 @@ public class CacheConfig implements CachingConfigurer {
 
     @Bean
     RedisCacheManagerBuilderCustomizer catalogCaches(JsonMapper jsonMapper, CacheProperties properties,
-            RedisConnectionFactory connectionFactory) {
+            RedisConnectionFactory connectionFactory, CircuitBreaker redisCircuitBreaker) {
         CacheProperties.Ttl ttl = properties.ttl();
         JavaType moviePage = jsonMapper.getTypeFactory()
                 .constructParametricType(PageResponse.class, MovieSummaryResponse.class);
         return builder -> builder
-                .cacheWriter(RedisCacheWriter.nonLockingRedisCacheWriter(connectionFactory, BatchStrategies.scan(500)))
+                .cacheWriter(new CircuitBreakingRedisCacheWriter(
+                        RedisCacheWriter.nonLockingRedisCacheWriter(connectionFactory, BatchStrategies.scan(500)),
+                        redisCircuitBreaker, CacheConfig::keyPrefix))
                 .disableCreateOnMissingCache()
                 .transactionAware()
                 .withCacheConfiguration(CacheNames.MOVIES,
@@ -79,11 +86,16 @@ public class CacheConfig implements CachingConfigurer {
                                 ttl.showSeating()));
     }
 
+    /** {@code catalog::<cache name>::}, the start of every key of that cache. */
+    static String keyPrefix(String cacheName) {
+        return KEY_PREFIX + cacheName + "::";
+    }
+
     private static RedisCacheConfiguration cache(JacksonJsonRedisSerializer<?> serializer, Duration ttl) {
         return RedisCacheConfiguration.defaultCacheConfig()
                 .entryTtl(ttl)
                 .disableCachingNullValues()
-                .computePrefixWith(cacheName -> KEY_PREFIX + cacheName + "::")
+                .computePrefixWith(CacheConfig::keyPrefix)
                 .serializeKeysWith(SerializationPair.fromSerializer(new StringRedisSerializer()))
                 .serializeValuesWith(SerializationPair.fromSerializer(serializer));
     }
