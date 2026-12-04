@@ -4,6 +4,7 @@ import com.seatlock.auth.domain.User;
 import com.seatlock.auth.repository.UserRepository;
 import com.seatlock.auth.service.AuthService;
 import com.seatlock.common.security.Role;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -38,9 +39,17 @@ class AdminUserSeeder implements ApplicationRunner {
             return;
         }
         String email = AuthService.normaliseEmail(admin.email());
-        if (users.existsByEmail(email)) {
+        Optional<User> existing = users.findByEmail(email);
+        if (existing.isPresent()) {
             // Never the email itself: logs must not contain personal data (it would end up in the log store)
-            log.info("Admin account already exists");
+            if (existing.get().getRole() == Role.ADMIN) {
+                log.info("Admin account already exists");
+            } else {
+                // Someone registered this email as a normal user first. Promoting them automatically would hand admin
+                // rights to whoever got there first, so it is left alone and reported instead.
+                log.warn("ADMIN_EMAIL belongs to an existing non-admin account {}; it was NOT promoted. "
+                        + "Use another ADMIN_EMAIL.", existing.get().getId());
+            }
             return;
         }
         try {
