@@ -31,6 +31,11 @@ out/
 !.env.example
 *.pem
 *.key
+# Keystores and certificate bundles (private keys inside)
+*.jks
+*.p12
+*.pfx
+*.keystore
 *.kubeconfig
 # CSV files often hold exported credentials (e.g. AWS access keys) ...
 *.csv
