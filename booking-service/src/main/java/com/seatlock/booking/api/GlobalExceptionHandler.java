@@ -1,7 +1,13 @@
 package com.seatlock.booking.api;
 
 import com.seatlock.booking.client.CatalogUnavailableException;
+import com.seatlock.booking.service.ActiveHoldExistsException;
+import com.seatlock.booking.service.HoldConvertedException;
+import com.seatlock.booking.service.InvalidSeatsException;
+import com.seatlock.booking.service.NotHoldOwnerException;
 import com.seatlock.booking.service.ResourceNotFoundException;
+import com.seatlock.booking.service.SeatsUnavailableException;
+import com.seatlock.booking.service.ShowStartedException;
 import com.seatlock.common.error.ProblemTypes;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
@@ -11,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -37,6 +44,53 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     static final URI CONCURRENT_UPDATE = ProblemTypes.of("concurrent-update");
     static final URI CATALOG_UNAVAILABLE = ProblemTypes.of("catalog-unavailable");
+    static final URI SEATS_UNAVAILABLE = ProblemTypes.of("seats-unavailable");
+    static final URI ACTIVE_HOLD_EXISTS = ProblemTypes.of("active-hold-exists");
+    static final URI SHOW_STARTED = ProblemTypes.of("show-started");
+    static final URI HOLD_CONVERTED = ProblemTypes.of("hold-converted");
+
+    /** Some seats are taken. {@code seatIds} lists exactly those, so the UI can mark them and keep the rest. */
+    @ExceptionHandler(SeatsUnavailableException.class)
+    ProblemDetail handleSeatsUnavailable(SeatsUnavailableException ex, HttpServletRequest request) {
+        ProblemDetail problem = problem(HttpStatus.CONFLICT, SEATS_UNAVAILABLE, "Seats unavailable",
+                ex.getMessage(), request);
+        problem.setProperty("seatIds", ex.seatIds());
+        return problem;
+    }
+
+    /** The user already holds seats for this show; {@code holdId} lets the UI resume that hold. */
+    @ExceptionHandler(ActiveHoldExistsException.class)
+    ProblemDetail handleActiveHold(ActiveHoldExistsException ex, HttpServletRequest request) {
+        ProblemDetail problem = problem(HttpStatus.CONFLICT, ACTIVE_HOLD_EXISTS, "Active hold exists",
+                ex.getMessage(), request);
+        problem.setProperty("holdId", ex.holdId());
+        return problem;
+    }
+
+    @ExceptionHandler(ShowStartedException.class)
+    ProblemDetail handleShowStarted(ShowStartedException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, SHOW_STARTED, "Show has started", ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(HoldConvertedException.class)
+    ProblemDetail handleConverted(HoldConvertedException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, HOLD_CONVERTED, "Hold already checked out", ex.getMessage(), request);
+    }
+
+    /** Same 400 shape as Bean Validation, for the seat rules only the service can check. */
+    @ExceptionHandler(InvalidSeatsException.class)
+    ProblemDetail handleInvalidSeats(InvalidSeatsException ex, HttpServletRequest request) {
+        ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, ProblemTypes.VALIDATION_FAILED, "Validation failed",
+                "One or more fields are invalid.", request);
+        problem.setProperty("errors", Map.of("seatIds", ex.getMessage()));
+        return problem;
+    }
+
+    @ExceptionHandler(NotHoldOwnerException.class)
+    ProblemDetail handleNotOwner(NotHoldOwnerException ex, HttpServletRequest request) {
+        return problem(HttpStatus.FORBIDDEN, ProblemTypes.FORBIDDEN, "Forbidden", "This hold belongs to another user.",
+                request);
+    }
 
     @ExceptionHandler(ResourceNotFoundException.class)
     ProblemDetail handleNotFound(ResourceNotFoundException ex, HttpServletRequest request) {
@@ -55,6 +109,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ProblemDetail handleStaleUpdate(OptimisticLockingFailureException ex, HttpServletRequest request) {
         return problem(HttpStatus.CONFLICT, CONCURRENT_UPDATE, "Concurrent update",
                 "The resource was changed by another request. Reload it and try again.", request);
+    }
+
+    /**
+     * PostgreSQL gave up waiting for a row lock or broke a deadlock. Only possible when Redis is down and racing holds
+     * reach the database directly; the client can simply retry.
+     */
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    ProblemDetail handleLockFailure(PessimisticLockingFailureException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, CONCURRENT_UPDATE, "Concurrent update",
+                "Another request was changing the same seats. Please try again.", request);
     }
 
     /** A database constraint the service did not anticipate. The constraint name stays in the log. */
