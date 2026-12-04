@@ -125,6 +125,10 @@ seatlock:
     # Replication factor of the booking topics: 1 on the single local broker, 3 in a production cluster
     topic-replicas: ${KAFKA_TOPIC_REPLICAS:1}
 
+  analytics:
+    # Calendar days of "revenue per day" are counted in this zone (where the theatres are)
+    zone: ${ANALYTICS_ZONE:Asia/Kolkata}
+
   housekeeping:
     # Deletes expired idempotency keys and old published outbox events
     interval: 1h

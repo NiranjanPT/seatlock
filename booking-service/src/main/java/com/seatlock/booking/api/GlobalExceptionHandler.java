@@ -2,12 +2,15 @@ package com.seatlock.booking.api;
 
 import com.seatlock.booking.client.CatalogUnavailableException;
 import com.seatlock.booking.service.ActiveHoldExistsException;
+import com.seatlock.booking.service.BookingNotCancellableException;
+import com.seatlock.booking.service.CancellationClosedException;
 import com.seatlock.booking.service.CheckoutInProgressException;
 import com.seatlock.booking.service.HoldConvertedException;
 import com.seatlock.booking.service.HoldExpiredException;
 import com.seatlock.booking.service.HoldNotActiveException;
 import com.seatlock.booking.service.IdempotencyKeyRequiredException;
 import com.seatlock.booking.service.IdempotencyKeyReusedException;
+import com.seatlock.booking.service.InvalidDateRangeException;
 import com.seatlock.booking.service.InvalidSeatsException;
 import com.seatlock.booking.service.NotBookingOwnerException;
 import com.seatlock.booking.service.NotHoldOwnerException;
@@ -59,6 +62,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     static final URI CHECKOUT_IN_PROGRESS = ProblemTypes.of("checkout-in-progress");
     static final URI IDEMPOTENCY_KEY_REUSED = ProblemTypes.of("idempotency-key-reused");
     static final URI MISSING_IDEMPOTENCY_KEY = ProblemTypes.of("missing-idempotency-key");
+    static final URI BOOKING_NOT_CANCELLABLE = ProblemTypes.of("booking-not-cancellable");
+    static final URI CANCELLATION_CLOSED = ProblemTypes.of("cancellation-closed");
 
     /** Some seats are taken. {@code seatIds} lists exactly those, so the UI can mark them and keep the rest. */
     @ExceptionHandler(SeatsUnavailableException.class)
@@ -115,6 +120,26 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ProblemDetail handleKeyRequired(IdempotencyKeyRequiredException ex, HttpServletRequest request) {
         return problem(HttpStatus.BAD_REQUEST, MISSING_IDEMPOTENCY_KEY, "Idempotency key required", ex.getMessage(),
                 request);
+    }
+
+    @ExceptionHandler(BookingNotCancellableException.class)
+    ProblemDetail handleNotCancellable(BookingNotCancellableException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, BOOKING_NOT_CANCELLABLE, "Booking not cancellable", ex.getMessage(),
+                request);
+    }
+
+    @ExceptionHandler(CancellationClosedException.class)
+    ProblemDetail handleCancellationClosed(CancellationClosedException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, CANCELLATION_CLOSED, "Cancellation closed", ex.getMessage(), request);
+    }
+
+    /** Same 400 shape as Bean Validation. */
+    @ExceptionHandler(InvalidDateRangeException.class)
+    ProblemDetail handleInvalidRange(InvalidDateRangeException ex, HttpServletRequest request) {
+        ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, ProblemTypes.VALIDATION_FAILED, "Validation failed",
+                "One or more fields are invalid.", request);
+        problem.setProperty("errors", Map.of("from", ex.getMessage()));
+        return problem;
     }
 
     @ExceptionHandler(NotBookingOwnerException.class)

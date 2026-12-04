@@ -106,6 +106,14 @@ public class BookingController {
         return mapper.toResponse(bookings.get(user, bookingId));
     }
 
+    @PostMapping("/{bookingId}/cancel")
+    @Operation(summary = "Cancel your confirmed booking",
+            description = "Until seatlock.booking.cancel-cutoff (default 2 h) before the show. The seats go back on"
+                    + " sale and the amount is refunded. Idempotent: cancelling again returns the cancelled booking.")
+    BookingResponse cancel(@PathVariable UUID bookingId, @AuthenticationPrincipal AuthenticatedUser user) {
+        return mapper.toResponse(bookings.cancel(user, bookingId));
+    }
+
     private static String requireKey(String key) {
         if (key == null || key.isBlank()) {
             throw new IdempotencyKeyRequiredException("The Idempotency-Key header is required for checkout");

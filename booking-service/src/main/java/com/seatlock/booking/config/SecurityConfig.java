@@ -40,6 +40,8 @@ public class SecurityConfig {
                         // WebSocket upgrade: browsers cannot add an Authorization header to it, so the access token is
                         // checked in the STOMP CONNECT frame instead (StompAuthChannelInterceptor)
                         .requestMatchers("/ws").permitAll()
+                        // Admin analytics; everything else is per user and checked in the services
+                        .requestMatchers("/api/v1/analytics/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .addFilterBefore(new JwtAuthenticationFilter(jwtService), UsernamePasswordAuthenticationFilter.class)
                 // 401/403 raised inside the filter chain are rendered by GlobalExceptionHandler as ProblemDetail
