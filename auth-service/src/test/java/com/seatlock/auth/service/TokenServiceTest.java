@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.seatlock.auth.config.JwtProperties;
 import com.seatlock.auth.domain.RefreshToken;
+import com.seatlock.auth.domain.RevocationReason;
 import com.seatlock.auth.domain.User;
 import com.seatlock.auth.repository.RefreshTokenRepository;
 import com.seatlock.common.security.Role;
@@ -101,15 +102,42 @@ class TokenServiceTest {
     @Test
     void reusingARevokedTokenRevokesTheWholeFamily() {
         RefreshToken reused = storedToken("stolen-token", NOW.plus(Duration.ofDays(1)));
-        ReflectionTestUtils.setField(reused, "revokedAt", NOW.minusSeconds(60));
+        revoke(reused, RevocationReason.ROTATED);
         when(refreshTokens.findByTokenHash(OpaqueTokens.sha256Hex("stolen-token"))).thenReturn(Optional.of(reused));
 
         assertThatThrownBy(() -> tokenService.rotate("stolen-token"))
                 .isInstanceOf(InvalidRefreshTokenException.class)
                 .hasMessageContaining("reused");
 
-        verify(refreshTokens).revokeFamily(reused.getFamilyId(), NOW);
+        verify(refreshTokens).revokeFamily(reused.getFamilyId(), NOW, RevocationReason.REUSE);
         verify(refreshTokens, never()).save(any());
+    }
+
+    /** A stale client after logout is not theft: rejected, but no family revocation and no reuse alarm. */
+    @Test
+    void aLoggedOutTokenIsRejectedWithoutReuseDetection() {
+        RefreshToken loggedOut = storedToken("logged-out-token", NOW.plus(Duration.ofDays(1)));
+        revoke(loggedOut, RevocationReason.LOGOUT);
+        when(refreshTokens.findByTokenHash(OpaqueTokens.sha256Hex("logged-out-token")))
+                .thenReturn(Optional.of(loggedOut));
+
+        assertThatThrownBy(() -> tokenService.rotate("logged-out-token"))
+                .isInstanceOf(InvalidRefreshTokenException.class)
+                .hasMessageContaining("LOGOUT");
+
+        verify(refreshTokens, never()).revokeFamily(any(), any(), any());
+        verify(refreshTokens, never()).save(any());
+    }
+
+    @Test
+    void aTokenAlreadyRevokedForReuseDoesNotTriggerAgain() {
+        RefreshToken sibling = storedToken("sibling-token", NOW.plus(Duration.ofDays(1)));
+        revoke(sibling, RevocationReason.REUSE);
+        when(refreshTokens.findByTokenHash(OpaqueTokens.sha256Hex("sibling-token"))).thenReturn(Optional.of(sibling));
+
+        assertThatThrownBy(() -> tokenService.rotate("sibling-token")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verify(refreshTokens, never()).revokeFamily(any(), any(), any());
     }
 
     @Test
@@ -155,7 +183,7 @@ class TokenServiceTest {
 
         tokenService.revoke("logout-token");
 
-        verify(refreshTokens).revokeFamily(current.getFamilyId(), NOW);
+        verify(refreshTokens).revokeFamily(current.getFamilyId(), NOW, RevocationReason.LOGOUT);
     }
 
     @Test
@@ -181,6 +209,11 @@ class TokenServiceTest {
                 user, OpaqueTokens.sha256Hex(raw), UUID.randomUUID(), NOW.minus(Duration.ofDays(1)), expiresAt);
         ReflectionTestUtils.setField(token, "id", UUID.randomUUID());
         return token;
+    }
+
+    private static void revoke(RefreshToken token, RevocationReason reason) {
+        ReflectionTestUtils.setField(token, "revokedAt", NOW.minusSeconds(60));
+        ReflectionTestUtils.setField(token, "revokedReason", reason);
     }
 
     private RefreshToken captureSavedToken() {

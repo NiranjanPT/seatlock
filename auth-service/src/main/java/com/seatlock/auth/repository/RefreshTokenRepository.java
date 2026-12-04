@@ -1,6 +1,7 @@
 package com.seatlock.auth.repository;
 
 import com.seatlock.auth.domain.RefreshToken;
+import com.seatlock.auth.domain.RevocationReason;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,17 +23,23 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
      * @return 1 if this call revoked the token, 0 if it was already revoked
      */
     @Modifying(flushAutomatically = true)
-    @Query("update RefreshToken t set t.revokedAt = :now where t.id = :id and t.revokedAt is null")
+    @Query("""
+            update RefreshToken t set t.revokedAt = :now, t.revokedReason = com.seatlock.auth.domain.RevocationReason.ROTATED
+            where t.id = :id and t.revokedAt is null""")
     int revokeIfActive(@Param("id") UUID id, @Param("now") Instant now);
 
     /**
-     * Revokes every still-active token of a family: used on logout and when token reuse (theft) is detected.
+     * Revokes every still-active token of a family: used on logout ({@code LOGOUT}) and when token reuse (theft) is
+     * detected ({@code REUSE}). Tokens revoked earlier keep their original reason.
      *
      * @return number of tokens revoked
      */
     @Modifying(flushAutomatically = true)
-    @Query("update RefreshToken t set t.revokedAt = :now where t.familyId = :familyId and t.revokedAt is null")
-    int revokeFamily(@Param("familyId") UUID familyId, @Param("now") Instant now);
+    @Query("""
+            update RefreshToken t set t.revokedAt = :now, t.revokedReason = :reason
+            where t.familyId = :familyId and t.revokedAt is null""")
+    int revokeFamily(@Param("familyId") UUID familyId, @Param("now") Instant now,
+            @Param("reason") RevocationReason reason);
 
     /**
      * Housekeeping: deletes every token that has expired, revoked or not. An expired token can never be used again,

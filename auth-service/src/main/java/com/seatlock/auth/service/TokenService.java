@@ -2,6 +2,7 @@ package com.seatlock.auth.service;
 
 import com.seatlock.auth.config.JwtProperties;
 import com.seatlock.auth.domain.RefreshToken;
+import com.seatlock.auth.domain.RevocationReason;
 import com.seatlock.auth.domain.User;
 import com.seatlock.auth.repository.RefreshTokenRepository;
 import com.seatlock.common.security.jwt.JwtService;
@@ -21,9 +22,10 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li><b>Rotation:</b> every refresh revokes the presented token and issues a new one, so a stolen refresh token
  *       is only useful until the real client refreshes next.</li>
  *   <li><b>Families:</b> all tokens descending from one login share a {@code familyId}.</li>
- *   <li><b>Reuse detection</b> (OAuth 2.0 Security Best Current Practice): a revoked token that comes back means
- *       either the client or an attacker holds a copy. We cannot tell which, so the whole family is revoked and the
- *       user has to log in again.</li>
+ *   <li><b>Reuse detection</b> (OAuth 2.0 Security Best Current Practice): a <em>rotated</em> token that comes back
+ *       means either the client or an attacker holds a copy. We cannot tell which, so the whole family is revoked and
+ *       the user has to log in again. A token revoked by logout that comes back is only a stale client: rejected,
+ *       but no alarm ({@link RevocationReason}).</li>
  * </ul>
  */
 @Service
@@ -65,7 +67,12 @@ public class TokenService {
                 .orElseThrow(() -> new InvalidRefreshTokenException("unknown refresh token"));
 
         if (current.isRevoked()) {
-            int revoked = refreshTokens.revokeFamily(current.getFamilyId(), now);
+            if (current.getRevokedReason() != RevocationReason.ROTATED) {
+                // Logged out (or already caught as reuse): a stale client, nothing new to react to
+                throw new InvalidRefreshTokenException("refresh token revoked (" + current.getRevokedReason() + ")");
+            }
+            // A token that was already exchanged comes back: someone holds a copy
+            int revoked = refreshTokens.revokeFamily(current.getFamilyId(), now, RevocationReason.REUSE);
             log.warn("Refresh token reuse detected for user {}: revoked {} token(s) of family {}",
                     current.getUser().getId(), revoked, current.getFamilyId());
             throw new InvalidRefreshTokenException("refresh token reused");
@@ -87,7 +94,8 @@ public class TokenService {
     @Transactional
     public void revoke(String rawRefreshToken) {
         refreshTokens.findByTokenHash(OpaqueTokens.sha256Hex(rawRefreshToken))
-                .ifPresent(token -> refreshTokens.revokeFamily(token.getFamilyId(), clock.instant()));
+                .ifPresent(token -> refreshTokens.revokeFamily(token.getFamilyId(), clock.instant(),
+                        RevocationReason.LOGOUT));
     }
 
     private TokenPair issue(User user, UUID familyId, Instant now) {

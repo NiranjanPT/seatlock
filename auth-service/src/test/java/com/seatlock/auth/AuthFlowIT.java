@@ -268,6 +268,7 @@ class AuthFlowIT extends AbstractIntegrationTest {
             expectRefreshRejected(first.refreshToken());
             // ...and the legitimate newer token is revoked too, so the stolen chain is dead
             expectRefreshRejected(second.refreshToken());
+            assertThat(revokedReasons(first.refreshToken())).containsExactlyInAnyOrder("ROTATED", "REUSE");
         }
 
         @Test
@@ -337,6 +338,8 @@ class AuthFlowIT extends AbstractIntegrationTest {
             logout(tokens.refreshToken());
             expectRefreshRejected(tokens.refreshToken());
             logout(tokens.refreshToken()); // second logout: still 204
+            // The stale refresh after logout was not mistaken for reuse
+            assertThat(revokedReasons(tokens.refreshToken())).containsExactly("LOGOUT");
         }
 
         @Test
@@ -385,6 +388,15 @@ class AuthFlowIT extends AbstractIntegrationTest {
                 .expectBody(TokenResponse.class)
                 .returnResult()
                 .getResponseBody();
+    }
+
+    /** The revoked_reason of every token in the family of {@code refreshToken}. */
+    private List<String> revokedReasons(String refreshToken) {
+        return jdbc.queryForList("""
+                select t.revoked_reason from refresh_tokens t
+                where t.family_id = (select family_id from refresh_tokens
+                                     where token_hash = encode(sha256(?::bytea), 'hex'))""",
+                String.class, refreshToken);
     }
 
     private void expectRefreshRejected(String refreshToken) {

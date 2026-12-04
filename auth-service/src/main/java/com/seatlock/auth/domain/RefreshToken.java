@@ -2,6 +2,8 @@ package com.seatlock.auth.domain;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.Id;
@@ -44,6 +46,11 @@ public class RefreshToken {
 
     @Column(name = "revoked_at")
     private Instant revokedAt;
+
+    /** Set together with {@code revokedAt}; decides whether presenting the token again is reuse. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "revoked_reason", length = 20)
+    private RevocationReason revokedReason;
 
     /** For JPA only. */
     protected RefreshToken() {
@@ -91,5 +98,9 @@ public class RefreshToken {
 
     public Instant getRevokedAt() {
         return revokedAt;
+    }
+
+    public RevocationReason getRevokedReason() {
+        return revokedReason;
     }
 }
