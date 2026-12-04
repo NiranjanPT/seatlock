@@ -92,6 +92,8 @@ public class JwtService {
      */
     public String createAccessToken(UUID userId, String email, String name, Role role) {
         Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(email, "email");
+        Objects.requireNonNull(name, "name");
         Objects.requireNonNull(role, "role");
         // JWT timestamps have one-second precision; truncate so what we sign is exactly what a verifier reads back.
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
@@ -122,8 +124,14 @@ public class JwtService {
      * Verifies an access token and returns its claims.
      *
      * <p>Checks, in order: it parses as a signed JWT (an unsigned {@code alg: none} token does not), the algorithm
-     * is exactly HS256 (so an attacker cannot pick a weaker one), the signature, the issuer, and the time window
-     * ({@code exp}/{@code nbf} with {@link #CLOCK_SKEW} of tolerance).
+     * is exactly HS256 (so an attacker cannot pick another one, e.g. RS256 with our secret as the "public key"), the
+     * signature, the issuer, the time window ({@code exp} required, {@code nbf}, and an {@code iat} that is not in
+     * the future, each with {@link #CLOCK_SKEW} of tolerance), and finally that every claim the services rely on is
+     * there: {@code sub}, {@code role}, {@code jti}, {@code email} and {@code name} (booking copies the last two into
+     * Kafka events, CLAUDE.md decision 5).
+     *
+     * <p>Exception messages never quote values taken from the token (algorithm name, issuer): they end up in logs,
+     * and attacker-chosen text there could forge log lines.
      *
      * @throws InvalidTokenException if any check fails
      */
@@ -141,7 +149,7 @@ public class JwtService {
         }
 
         if (!JWSAlgorithm.HS256.equals(jwt.getHeader().getAlgorithm())) {
-            throw new InvalidTokenException("Unexpected JWT algorithm: " + jwt.getHeader().getAlgorithm());
+            throw new InvalidTokenException("JWT algorithm is not HS256");
         }
         try {
             if (!jwt.verify(verifier)) {
@@ -152,7 +160,7 @@ public class JwtService {
         }
 
         if (!issuer.equals(claims.getIssuer())) {
-            throw new InvalidTokenException("Unexpected JWT issuer: " + claims.getIssuer());
+            throw new InvalidTokenException("JWT issuer is not accepted");
         }
         Instant now = clock.instant();
         Date exp = claims.getExpirationTime();
@@ -166,6 +174,11 @@ public class JwtService {
         if (nbf != null && now.isBefore(nbf.toInstant().minus(CLOCK_SKEW))) {
             throw new InvalidTokenException("JWT not valid before " + nbf.toInstant());
         }
+        Date iat = claims.getIssueTime();
+        if (iat != null && iat.toInstant().isAfter(now.plus(CLOCK_SKEW))) {
+            // Our tokens are issued "now": one from the future was made with a wrong clock or by someone else
+            throw new InvalidTokenException("JWT issued in the future at " + iat.toInstant());
+        }
 
         return toClaims(claims);
     }
@@ -173,13 +186,16 @@ public class JwtService {
     private static AccessTokenClaims toClaims(JWTClaimsSet claims) {
         try {
             String roleName = claims.getStringClaim(JwtClaimNames.ROLE);
-            if (claims.getSubject() == null || roleName == null) {
-                throw new InvalidTokenException("JWT is missing the sub or role claim");
+            String email = claims.getStringClaim(JwtClaimNames.EMAIL);
+            String name = claims.getStringClaim(JwtClaimNames.NAME);
+            if (claims.getSubject() == null || roleName == null || claims.getJWTID() == null
+                    || email == null || name == null) {
+                throw new InvalidTokenException("JWT is missing one of the sub, role, jti, email or name claims");
             }
             return new AccessTokenClaims(
                     UUID.fromString(claims.getSubject()),
-                    claims.getStringClaim(JwtClaimNames.EMAIL),
-                    claims.getStringClaim(JwtClaimNames.NAME),
+                    email,
+                    name,
                     Role.valueOf(roleName),
                     claims.getJWTID(),
                     claims.getIssueTime() == null ? null : claims.getIssueTime().toInstant(),

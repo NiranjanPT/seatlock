@@ -6,7 +6,8 @@ import java.util.UUID;
 
 /**
  * The verified contents of an access token. Only {@link JwtService#parseAccessToken(String)} creates one, so holding
- * an instance means the signature, issuer and expiry have already been checked.
+ * an instance means the signature, issuer and expiry have already been checked, and that every field except
+ * {@code issuedAt} is present.
  *
  * @param userId    the {@code sub} claim: the user's id in auth-service
  * @param email     the user's email at the time the token was issued

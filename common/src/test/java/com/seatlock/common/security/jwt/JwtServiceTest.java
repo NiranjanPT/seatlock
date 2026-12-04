@@ -3,6 +3,11 @@ package com.seatlock.common.security.jwt;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import com.seatlock.common.security.Role;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -10,6 +15,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.Date;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -143,5 +150,122 @@ class JwtServiceTest {
 
     private static String encode(String json) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(json.getBytes(StandardCharsets.UTF_8));
+    }
+    // ---------------------------------------------------------------- hand-made tokens: algorithm confusion, claims
+
+    /** A 64-byte secret, long enough for HS512 too, and a service that verifies with it. */
+    private static final String LONG_SECRET = "a-64-byte-test-secret-long-enough-for-hs512-0123456789-abcdefghij";
+    private final JwtService longSecretService =
+            new JwtService(LONG_SECRET, "seatlock", TTL, Clock.fixed(NOW, ZoneOffset.UTC));
+
+    /** Claims exactly like the ones auth-service issues, as a builder so a test can change or drop one. */
+    private static JWTClaimsSet.Builder validClaims() {
+        return new JWTClaimsSet.Builder()
+                .subject(USER_ID.toString())
+                .issuer("seatlock")
+                .issueTime(Date.from(NOW))
+                .expirationTime(Date.from(NOW.plus(TTL)))
+                .jwtID(UUID.randomUUID().toString())
+                .claim(JwtClaimNames.EMAIL, "a@example.com")
+                .claim(JwtClaimNames.NAME, "A")
+                .claim(JwtClaimNames.ROLE, "USER");
+    }
+
+    private static String sign(JWSAlgorithm algorithm, String secret, JWTClaimsSet claims) throws Exception {
+        SignedJWT jwt = new SignedJWT(new JWSHeader(algorithm), claims);
+        jwt.sign(new MACSigner(secret.getBytes(StandardCharsets.UTF_8)));
+        return jwt.serialize();
+    }
+
+    @Test
+    void handMadeTokenWithValidClaimsIsAccepted() throws Exception {
+        // Guards the helpers below: a rejection there is caused by the one claim the test changed
+        assertThat(longSecretService.parseAccessToken(sign(JWSAlgorithm.HS256, LONG_SECRET, validClaims().build()))
+                .userId()).isEqualTo(USER_ID);
+    }
+
+    /** Signed correctly with the shared secret, but with another HMAC algorithm: still refused, HS256 is pinned. */
+    @Test
+    void sameSecretWithAnotherHmacAlgorithmIsRejected() throws Exception {
+        for (JWSAlgorithm algorithm : List.of(JWSAlgorithm.HS384, JWSAlgorithm.HS512)) {
+            String token = sign(algorithm, LONG_SECRET, validClaims().build());
+
+            assertThatThrownBy(() -> longSecretService.parseAccessToken(token))
+                    .as(algorithm.getName())
+                    .isInstanceOf(InvalidTokenException.class)
+                    .hasMessageContaining("not HS256");
+        }
+    }
+
+    /**
+     * The classic algorithm-confusion attack: the header says RS256 (public-key), the "signature" is an HMAC. A library
+     * that picked the verifier from the header could be fooled; we refuse anything but HS256 before verifying.
+     */
+    @Test
+    void asymmetricAlgorithmHeaderIsRejected() throws Exception {
+        String hs256 = sign(JWSAlgorithm.HS256, LONG_SECRET, validClaims().build());
+        String[] parts = hs256.split("\\.");
+        String token = encode("{\"alg\":\"RS256\",\"typ\":\"JWT\"}") + "." + parts[1] + "." + parts[2];
+
+        assertThatThrownBy(() -> longSecretService.parseAccessToken(token))
+                .isInstanceOf(InvalidTokenException.class)
+                .hasMessageContaining("not HS256");
+    }
+
+    @Test
+    void everyRequiredClaimMustBePresent() throws Exception {
+        List<String> required = List.of("exp", "sub", JwtClaimNames.ROLE, "jti", JwtClaimNames.EMAIL,
+                JwtClaimNames.NAME);
+        for (String claim : required) {
+            JWTClaimsSet.Builder builder = validClaims();
+            builder.claim(claim, null); // null removes the claim
+            String token = sign(JWSAlgorithm.HS256, LONG_SECRET, builder.build());
+
+            assertThatThrownBy(() -> longSecretService.parseAccessToken(token))
+                    .as("without " + claim)
+                    .isInstanceOf(InvalidTokenException.class);
+        }
+    }
+
+    @Test
+    void unknownRoleAndMalformedSubjectAreRejected() throws Exception {
+        String superUser = sign(JWSAlgorithm.HS256, LONG_SECRET, validClaims().claim(JwtClaimNames.ROLE, "ROOT").build());
+        String badSubject = sign(JWSAlgorithm.HS256, LONG_SECRET, validClaims().subject("not-a-uuid").build());
+
+        assertThatThrownBy(() -> longSecretService.parseAccessToken(superUser))
+                .isInstanceOf(InvalidTokenException.class).hasMessageContaining("malformed");
+        assertThatThrownBy(() -> longSecretService.parseAccessToken(badSubject))
+                .isInstanceOf(InvalidTokenException.class).hasMessageContaining("malformed");
+    }
+
+    @Test
+    void tokenNotYetValidIsRejected() throws Exception {
+        String token = sign(JWSAlgorithm.HS256, LONG_SECRET,
+                validClaims().notBeforeTime(Date.from(NOW.plus(JwtService.CLOCK_SKEW).plusSeconds(1))).build());
+
+        assertThatThrownBy(() -> longSecretService.parseAccessToken(token))
+                .isInstanceOf(InvalidTokenException.class).hasMessageContaining("not valid before");
+    }
+
+    @Test
+    void tokenIssuedInTheFutureIsRejectedButClockSkewIsTolerated() throws Exception {
+        String future = sign(JWSAlgorithm.HS256, LONG_SECRET,
+                validClaims().issueTime(Date.from(NOW.plus(JwtService.CLOCK_SKEW).plusSeconds(1))).build());
+        String slightlyAhead = sign(JWSAlgorithm.HS256, LONG_SECRET,
+                validClaims().issueTime(Date.from(NOW.plus(JwtService.CLOCK_SKEW))).build());
+
+        assertThatThrownBy(() -> longSecretService.parseAccessToken(future))
+                .isInstanceOf(InvalidTokenException.class).hasMessageContaining("future");
+        assertThat(longSecretService.parseAccessToken(slightlyAhead).userId()).isEqualTo(USER_ID);
+    }
+
+    @Test
+    void errorMessagesNeverQuoteTokenContent() throws Exception {
+        String injected = "seatlock\nINFO forged log line";
+        String token = sign(JWSAlgorithm.HS256, LONG_SECRET, validClaims().issuer(injected).build());
+
+        assertThatThrownBy(() -> longSecretService.parseAccessToken(token))
+                .isInstanceOf(InvalidTokenException.class)
+                .message().doesNotContain("forged");
     }
 }
