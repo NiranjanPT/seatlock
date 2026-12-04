@@ -60,6 +60,10 @@ seatlock:
     s3:
       # Locally MinIO (docker compose, host port 9002). On AWS leave S3_ENDPOINT empty to use the real S3 endpoint.
       endpoint: ${S3_ENDPOINT:http://localhost:9002}
+      # The S3 endpoint as the browser reaches it, for presigned upload/download URLs only. Empty = same as endpoint
+      # (fine when catalog runs on the host). In containers: S3_ENDPOINT=http://minio:9000 for catalog's own calls,
+      # S3_PUBLIC_ENDPOINT=http://localhost:9002 (or the ingress host) for the browser.
+      public-endpoint: ${S3_PUBLIC_ENDPOINT:}
       bucket: ${S3_BUCKET:posters}
       region: ${S3_REGION:us-east-1}
       # MinIO needs path-style URLs (http://host/bucket/key); AWS S3 prefers virtual-hosted style (false)

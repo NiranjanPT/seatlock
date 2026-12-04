@@ -133,8 +133,9 @@ own (below). `SPRINGDOC_ENABLED=false` (AWS) turns the docs, the UI and the gate
 | booking-service | http://localhost:8083/swagger-ui.html | http://localhost:8083/v3/api-docs |
 
 catalog-service also reads `REDIS_HOST`/`REDIS_PORT` (default `localhost:6379`), `S3_ENDPOINT` (default
-`http://localhost:9002`, MinIO), `S3_BUCKET` (`posters`), `S3_REGION` (`us-east-1`), `S3_PATH_STYLE` (`true`) and
-`CATALOG_TIME_ZONE` (`Asia/Kolkata`).
+`http://localhost:9002`, MinIO), `S3_PUBLIC_ENDPOINT` (the browser-facing S3 URL for presigned poster URLs; empty =
+`S3_ENDPOINT`, set it when catalog runs in a container), `S3_BUCKET` (`posters`), `S3_REGION` (`us-east-1`),
+`S3_PATH_STYLE` (`true`) and `CATALOG_TIME_ZONE` (`Asia/Kolkata`).
 
 booking-service also reads `REDIS_HOST`/`REDIS_PORT`, `CATALOG_URL` (default `http://localhost:8082`, catalog-service
 directly, not the gateway), `HOLD_TTL` (`5m`), `MAX_SEATS_PER_HOLD` (`10`), `CATALOG_CACHE_TTL` (`60s`),

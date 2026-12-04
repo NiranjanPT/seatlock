@@ -45,9 +45,9 @@ public class StorageConfig {
                 .region(Region.of(properties.region()))
                 .credentialsProvider(credentials(properties))
                 .serviceConfiguration(s3Configuration(properties));
-        if (StringUtils.hasText(properties.endpoint())) {
-            // The presigned URL's host is this endpoint, so it must be reachable from the browser
-            builder.endpointOverride(URI.create(properties.endpoint()));
+        if (StringUtils.hasText(properties.presignEndpoint())) {
+            // The presigned URL's host is this endpoint, so it must be the one the browser can reach
+            builder.endpointOverride(URI.create(properties.presignEndpoint()));
         }
         return builder.build();
     }

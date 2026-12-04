@@ -27,7 +27,7 @@ class PosterObjectsTest {
 
     private final S3Client s3 = mock(S3Client.class);
     private final PosterObjects objects = new PosterObjects(s3, new StorageProperties(
-            null, "posters", "us-east-1", true, null, null, Duration.ofMinutes(10), Duration.ofMinutes(15),
+            null, null, "posters", "us-east-1", true, null, null, Duration.ofMinutes(10), Duration.ofMinutes(15),
             DataSize.ofMegabytes(5)));
 
     @AfterEach
