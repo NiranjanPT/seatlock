@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import type { DailyRevenue, MovieRevenue, ShowOccupancy } from '../../../api/adminApi';
 import { todayInCinema } from '../../../lib/cinemaTime';
 import { addDays } from '../../../lib/zonedTime';
@@ -54,6 +54,13 @@ function analyticsHandlers({
   );
   return requests;
 }
+
+// The analytics route lazy-loads Recharts, the heaviest module in the app to transform. Load it once here, so that
+// cost is not paid inside the first test's findBy wait (which timed out under load); the route's lazy import still
+// runs in every test, it just finds the module ready. Lazy loading itself is covered in AdminHomePage.test.tsx.
+beforeAll(async () => {
+  await import('./AnalyticsPage');
+});
 
 describe('analytics', () => {
   it('opens on the last 7 IST days; all three requests carry the same from/to', async () => {
