@@ -59,6 +59,7 @@ public class HoldService {
     static final String ONE_ACTIVE_HOLD_INDEX = "ux_seat_holds_one_active_per_user_show";
 
     private final CatalogClient catalog;
+    private final ShowSnapshotRecorder snapshots;
     private final ShowSeatInitializer seatInitializer;
     private final SeatHoldRepository holds;
     private final ShowSeatRepository showSeats;
@@ -70,10 +71,12 @@ public class HoldService {
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
-    public HoldService(CatalogClient catalog, ShowSeatInitializer seatInitializer, SeatHoldRepository holds,
-            ShowSeatRepository showSeats, SeatLocks locks, HoldCloser closer, TransactionTemplate transaction,
-            BookingProperties properties, HoldMetrics metrics, ApplicationEventPublisher events, Clock clock) {
+    public HoldService(CatalogClient catalog, ShowSnapshotRecorder snapshots, ShowSeatInitializer seatInitializer,
+            SeatHoldRepository holds, ShowSeatRepository showSeats, SeatLocks locks, HoldCloser closer,
+            TransactionTemplate transaction, BookingProperties properties, HoldMetrics metrics,
+            ApplicationEventPublisher events, Clock clock) {
         this.catalog = catalog;
+        this.snapshots = snapshots;
         this.seatInitializer = seatInitializer;
         this.holds = holds;
         this.showSeats = showSeats;
@@ -118,6 +121,7 @@ public class HoldService {
     private SeatHold placeHold(UUID userId, UUID showId, List<String> requestedSeatIds) {
         checkSeatCount(requestedSeatIds);
         ShowSeatingInfo seating = catalog.getSeating(showId);
+        snapshots.record(seating);
         if (!seating.startTime().isAfter(clock.instant())) {
             throw new ShowStartedException(showId);
         }
@@ -181,6 +185,7 @@ public class HoldService {
     /** Every seat of the show with its current state, in layout order (front row first, left to right). */
     public List<ShowSeat> seatMap(UUID showId) {
         ShowSeatingInfo seating = catalog.getSeating(showId);
+        snapshots.record(seating);
         seatInitializer.ensureSeats(seating);
         Map<String, ShowSeat> bySeatId = showSeats.findByShowId(showId).stream()
                 .collect(Collectors.toMap(ShowSeat::getSeatId, Function.identity()));

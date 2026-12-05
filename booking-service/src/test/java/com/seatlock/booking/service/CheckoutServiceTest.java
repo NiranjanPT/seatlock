@@ -59,7 +59,7 @@ class CheckoutServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new CheckoutService(steps, payment, refunds, holds, keys, catalog,
+        service = new CheckoutService(steps, payment, refunds, holds, keys, catalog, mock(ShowSnapshotRecorder.class),
                 new BookingMetrics(new SimpleMeterRegistry(), mock(BookingRepository.class)));
         hold = new SeatHold(UUID.randomUUID(), user.id(), UUID.randomUUID(), List.of("A1"), new BigDecimal("150.00"),
                 Instant.now().plusSeconds(300));

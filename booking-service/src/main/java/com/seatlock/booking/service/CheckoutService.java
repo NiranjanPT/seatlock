@@ -13,6 +13,7 @@ import com.seatlock.booking.payment.PaymentResult;
 import com.seatlock.booking.payment.PaymentSimulation;
 import com.seatlock.booking.repository.IdempotencyKeyRepository;
 import com.seatlock.booking.repository.SeatHoldRepository;
+import com.seatlock.common.catalog.ShowSeatingInfo;
 import io.micrometer.core.instrument.Timer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -57,17 +58,19 @@ public class CheckoutService {
     private final SeatHoldRepository holds;
     private final IdempotencyKeyRepository idempotencyKeys;
     private final CatalogClient catalog;
+    private final ShowSnapshotRecorder snapshots;
     private final BookingMetrics metrics;
 
     public CheckoutService(CheckoutSteps steps, PaymentGateway payment, RefundService refunds,
             SeatHoldRepository holds, IdempotencyKeyRepository idempotencyKeys, CatalogClient catalog,
-            BookingMetrics metrics) {
+            ShowSnapshotRecorder snapshots, BookingMetrics metrics) {
         this.steps = steps;
         this.payment = payment;
         this.refunds = refunds;
         this.holds = holds;
         this.idempotencyKeys = idempotencyKeys;
         this.catalog = catalog;
+        this.snapshots = snapshots;
         this.metrics = metrics;
     }
 
@@ -107,7 +110,9 @@ public class CheckoutService {
         if (!hold.getUserId().equals(user.id())) {
             throw new NotHoldOwnerException(holdId);
         }
-        ShowSnapshot show = ShowSnapshot.of(catalog.getSeating(hold.getShowId()));
+        ShowSeatingInfo seating = catalog.getSeating(hold.getShowId());
+        snapshots.record(seating);
+        ShowSnapshot show = ShowSnapshot.of(seating);
         Booking booking;
         try {
             booking = steps.begin(new CheckoutSteps.BeginCommand(user.id(), user.email(), user.name(),

@@ -56,10 +56,15 @@ public class AnalyticsController {
 
     @GetMapping("/occupancy")
     @Operation(summary = "Booked and held seats per show, as a share of all seats",
-            description = "One show with showId, otherwise the most recent shows.")
+            description = "One show with showId, otherwise the most recent shows. With from and/or to (inclusive dates "
+                    + "in the analytics zone, same rules as revenue), only shows starting in that period.")
     List<ShowOccupancy> occupancy(
             @RequestParam(required = false) UUID showId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
-        return analytics.occupancy(showId, limit);
+        // Without from/to: the latest shows, as before the range existed, so existing clients see no change
+        AnalyticsService.Period period = from == null && to == null ? null : analytics.period(from, to);
+        return analytics.occupancy(showId, period, limit);
     }
 }

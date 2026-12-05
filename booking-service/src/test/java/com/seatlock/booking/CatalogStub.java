@@ -12,6 +12,7 @@ import com.seatlock.common.catalog.SeatCategory;
 import com.seatlock.common.catalog.SeatInfo;
 import com.seatlock.common.catalog.ShowSeatingInfo;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -62,6 +63,16 @@ public class CatalogStub {
                 Map.of(SeatCategory.SILVER, SILVER_PRICE, SeatCategory.GOLD, GOLD_PRICE));
         server.stubFor(get(path(show.showId())).willReturn(okJson(jsonMapper.writeValueAsString(show))));
         return show;
+    }
+
+    /** The admin moved the show in catalog: from now on catalog answers with the new start (and end) time. */
+    public ShowSeatingInfo reschedule(ShowSeatingInfo show, Instant newStart) {
+        ShowSeatingInfo moved = new ShowSeatingInfo(show.showId(), show.movieId(), show.movieTitle(), show.theatreId(),
+                show.theatreName(), show.city(), show.screenId(), show.screenName(), newStart,
+                newStart.plus(Duration.between(show.startTime(), show.endTime())), show.seats(),
+                show.prices());
+        server.stubFor(get(path(show.showId())).willReturn(okJson(jsonMapper.writeValueAsString(moved))));
+        return moved;
     }
 
     /** catalog answers 404 for this show. */

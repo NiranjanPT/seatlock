@@ -66,8 +66,8 @@ class HoldServiceTest {
                 new BookingProperties.Sweeper(true, Duration.ofSeconds(10), 100), Duration.ofHours(2));
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         HoldMetrics metrics = new HoldMetrics(registry, holds, clock);
-        service = new HoldService(catalog, seatInitializer, holds, showSeats, locks, closer, transaction, properties,
-                metrics, events, clock);
+        service = new HoldService(catalog, mock(ShowSnapshotRecorder.class), seatInitializer, holds, showSeats, locks,
+                closer, transaction, properties, metrics, events, clock);
 
         show = new ShowSeatingInfo(UUID.randomUUID(), UUID.randomUUID(), "Orbit", UUID.randomUUID(), "Garden City",
                 "Bengaluru", UUID.randomUUID(), "Screen 1",

@@ -73,8 +73,15 @@ public class AnalyticsService {
         return repository.revenueByMovie(start(period), end(period));
     }
 
-    public List<ShowOccupancy> occupancy(UUID showId, int limit) {
-        return repository.occupancy(showId, limit);
+    /**
+     * Occupancy per show, most recent start first.
+     *
+     * @param period shows starting on these days (analytics zone), or null for the latest {@code limit} shows
+     */
+    public List<ShowOccupancy> occupancy(UUID showId, Period period, int limit) {
+        return period == null
+                ? repository.occupancy(showId, null, null, limit)
+                : repository.occupancy(showId, start(period), end(period), limit);
     }
 
     private Instant start(Period period) {

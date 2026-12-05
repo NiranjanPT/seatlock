@@ -76,6 +76,23 @@ class SchemaIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void aShowHasOneSnapshotWithATitleAndStartTime() {
+        UUID showId = UUID.randomUUID();
+        jdbc.sql("INSERT INTO show_snapshots (show_id, movie_title, start_time) VALUES (?, 'Orbit', now())")
+                .param(showId).update();
+
+        assertThatThrownBy(() -> jdbc.sql(
+                "INSERT INTO show_snapshots (show_id, movie_title, start_time) VALUES (?, 'Orbit', now())")
+                .param(showId).update())
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("show_snapshots_pkey");
+        assertThatThrownBy(() -> jdbc.sql(
+                "INSERT INTO show_snapshots (show_id, movie_title, start_time) VALUES (?, NULL, now())")
+                .param(UUID.randomUUID()).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
     void aBookingIsUniquePerHold() {
         SeatHold hold = newHold(UUID.randomUUID(), UUID.randomUUID());
 

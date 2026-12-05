@@ -4,10 +4,12 @@ import com.seatlock.booking.api.dto.MovieRevenue;
 import com.seatlock.booking.api.dto.ShowOccupancy;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -76,23 +78,50 @@ public class AnalyticsRepository {
      * Seat states per show, from {@code show_seats}. Covers shows whose seats booking-service has initialised (on the
      * first seat map or hold); a show nobody has looked at yet has no rows and is not listed.
      *
-     * @param showId one show, or null for all, most recent start time first
+     * <p>Title and start time come from {@code show_snapshots} (V4, kept in step with catalog), falling back to a
+     * booking's snapshot for shows initialised before V4. With a window, only shows starting inside it are listed; the
+     * pre-filter on show ids keeps the aggregate from scanning every show's seats.
+     *
+     * @param showId one show, or null for all
+     * @param from   shows starting at or after this instant, or null (then {@code until} must be null too)
+     * @param until  shows starting before this instant, or null
      */
-    public List<ShowOccupancy> occupancy(UUID showId, int limit) {
+    public List<ShowOccupancy> occupancy(UUID showId, Instant from, Instant until, int limit) {
+        boolean ranged = from != null;
         return jdbc.sql("""
-                SELECT s.show_id,
-                       count(*)                                     AS total,
-                       count(*) FILTER (WHERE s.status = 'BOOKED')  AS booked,
-                       count(*) FILTER (WHERE s.status = 'HELD')    AS held,
-                       (SELECT b.movie_title FROM bookings b WHERE b.show_id = s.show_id LIMIT 1)     AS movie_title,
-                       (SELECT b.show_start_time FROM bookings b WHERE b.show_id = s.show_id LIMIT 1) AS start_time
-                  FROM show_seats s
-                 WHERE CAST(:showId AS uuid) IS NULL OR s.show_id = :showId
-                 GROUP BY s.show_id
-                 ORDER BY start_time DESC NULLS LAST, s.show_id
+                WITH per_show AS (
+                    SELECT s.show_id,
+                           count(*)                                     AS total,
+                           count(*) FILTER (WHERE s.status = 'BOOKED')  AS booked,
+                           count(*) FILTER (WHERE s.status = 'HELD')    AS held
+                      FROM show_seats s
+                     WHERE (CAST(:showId AS uuid) IS NULL OR s.show_id = :showId)
+                       AND (NOT :ranged OR s.show_id IN (
+                               SELECT ss.show_id FROM show_snapshots ss
+                                WHERE ss.start_time >= :from AND ss.start_time < :until
+                               UNION
+                               SELECT b.show_id FROM bookings b
+                                WHERE b.show_start_time >= :from AND b.show_start_time < :until))
+                     GROUP BY s.show_id
+                ), named AS (
+                    SELECT p.*,
+                           COALESCE(sn.movie_title, (SELECT b.movie_title FROM bookings b
+                                                      WHERE b.show_id = p.show_id LIMIT 1))     AS movie_title,
+                           COALESCE(sn.start_time, (SELECT b.show_start_time FROM bookings b
+                                                     WHERE b.show_id = p.show_id LIMIT 1))      AS start_time
+                      FROM per_show p
+                      LEFT JOIN show_snapshots sn ON sn.show_id = p.show_id
+                )
+                SELECT * FROM named
+                 -- The snapshot wins over an older booking copy, so check the range again on the chosen start time
+                 WHERE NOT :ranged OR (start_time >= :from AND start_time < :until)
+                 ORDER BY start_time DESC NULLS LAST, show_id
                  LIMIT :limit
                 """)
                 .param("showId", showId)
+                .param("ranged", ranged)
+                .param("from", ranged ? from.atOffset(ZoneOffset.UTC) : null, Types.TIMESTAMP_WITH_TIMEZONE)
+                .param("until", ranged ? until.atOffset(ZoneOffset.UTC) : null, Types.TIMESTAMP_WITH_TIMEZONE)
                 .param("limit", limit)
                 .query((rs, n) -> {
                     long total = rs.getLong("total");
