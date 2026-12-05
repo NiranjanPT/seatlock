@@ -39,6 +39,11 @@ seatlock:
     issuer: seatlock
     access-token-ttl: 15m
     refresh-token-ttl: 7d
+  auth:
+    refresh-cookie:
+      # Browser clients (X-Auth-Client: web) get the refresh token as an HttpOnly cookie (api/RefreshCookies).
+      # Secure = only sent over HTTPS: false for plain http://localhost, true wherever the site is served over TLS.
+      secure: ${REFRESH_COOKIE_SECURE:false}
   housekeeping:
     # Deletes expired refresh tokens (RefreshTokenHousekeeping)
     interval: 1h

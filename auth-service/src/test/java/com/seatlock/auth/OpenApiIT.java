@@ -21,6 +21,17 @@ class OpenApiIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void webModeIsDocumentedOnTheSameOperations() {
+        // Two handler methods share each path (API mode and web mode); springdoc merges them into one operation
+        client.get().uri("/v3/api-docs").exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.paths['/api/v1/auth/login'].post.requestBody").exists()
+                .jsonPath("$.paths['/api/v1/auth/refresh'].post.parameters[?(@.name == 'X-Auth-Client')]").exists()
+                .jsonPath("$.paths['/api/v1/auth/logout'].post.parameters[?(@.name == 'X-Auth-Client')]").exists();
+    }
+
+    @Test
     void swaggerUiIsServed() {
         client.get().uri("/swagger-ui/index.html").exchange().expectStatus().isOk();
     }
