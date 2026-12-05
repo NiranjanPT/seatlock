@@ -3,8 +3,9 @@
 
 COMPOSE := docker compose
 MVNW    := ./mvnw -B
+FE      := cd frontend &&
 
-.PHONY: help infra-up infra-down infra-ps build test run stop status smoke
+.PHONY: help infra-up infra-down infra-ps build test run stop status smoke fe-install fe-dev fe-lint fe-test fe-build
 
 help: ## List the available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -43,3 +44,20 @@ status: ## Show which services run and whether they are ready
 
 smoke: ## End-to-end smoke test through the gateway (admin credentials from .env; BASE_URL to target another env)
 	@set -a; . ./.env; set +a; scripts/smoke.sh
+
+# ---- Frontend (React + Vite in frontend/; Node 24, see frontend/.nvmrc)
+
+fe-install: ## Install the frontend's exact dependency tree from package-lock.json (npm ci)
+	$(FE) npm ci
+
+fe-dev: ## Vite dev server on http://localhost:5173, proxying /api and /ws to the gateway on :8080 (run `make run` too)
+	$(FE) npm run dev
+
+fe-lint: ## ESLint (incl. accessibility rules), Prettier check and TypeScript type check
+	$(FE) npm run lint && npm run format:check && npm run typecheck
+
+fe-test: ## Vitest + React Testing Library + MSW, with coverage (frontend/coverage/lcov.info)
+	$(FE) npm test
+
+fe-build: ## Type-check and build the production bundle into frontend/dist
+	$(FE) npm run build
