@@ -81,7 +81,7 @@ public class MovieService {
 
     /** A new movie can appear in any search page. */
     @Transactional
-    @CacheEvict(cacheNames = CacheNames.MOVIES, allEntries = true)
+    @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.MOVIE_FILTERS}, allEntries = true)
     public MovieResponse create(MovieRequest request) {
         Movie movie = new Movie(request.title().trim(), request.description(), request.language().trim(),
                 Genres.normalise(request.genres()), request.durationMinutes(), request.rating(), request.releaseDate());
@@ -95,7 +95,8 @@ public class MovieService {
     @Transactional
     @Caching(evict = {
             @CacheEvict(cacheNames = CacheNames.MOVIE, key = "#id"),
-            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW, CacheNames.SHOW_SEATING}, allEntries = true)})
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW, CacheNames.SHOW_SEATING,
+                    CacheNames.MOVIE_FILTERS}, allEntries = true)})
     public MovieResponse update(UUID id, MovieRequest request) {
         Movie movie = find(id);
         // A show's end time is start + duration, stored so the database can refuse overlapping shows on a screen
@@ -114,7 +115,7 @@ public class MovieService {
     @Transactional
     @Caching(evict = {
             @CacheEvict(cacheNames = CacheNames.MOVIE, key = "#id"),
-            @CacheEvict(cacheNames = CacheNames.MOVIES, allEntries = true)})
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.MOVIE_FILTERS}, allEntries = true)})
     public void delete(UUID id) {
         Movie movie = find(id);
         if (shows.existsByMovieId(id)) {

@@ -15,6 +15,7 @@ public record CacheProperties(@NotNull Ttl ttl) {
             @NotNull Duration movie,
             @NotNull Duration movieShows,
             @NotNull Duration show,
-            @NotNull Duration showSeating) {
+            @NotNull Duration showSeating,
+            @NotNull Duration movieFilters) {
     }
 }

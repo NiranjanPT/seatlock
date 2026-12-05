@@ -1,5 +1,6 @@
 package com.seatlock.catalog.config;
 
+import com.seatlock.catalog.api.dto.MovieFiltersResponse;
 import com.seatlock.catalog.api.dto.MovieResponse;
 import com.seatlock.catalog.api.dto.MovieShowtimesResponse;
 import com.seatlock.catalog.api.dto.MovieSummaryResponse;
@@ -87,7 +88,10 @@ public class CacheConfig implements CachingConfigurer {
                         cache(new JacksonJsonRedisSerializer<>(jsonMapper, ShowDetailsResponse.class), ttl.show()))
                 .withCacheConfiguration(CacheNames.SHOW_SEATING,
                         cache(new JacksonJsonRedisSerializer<>(jsonMapper, ShowSeatingInfo.class),
-                                ttl.showSeating()));
+                                ttl.showSeating()))
+                .withCacheConfiguration(CacheNames.MOVIE_FILTERS,
+                        cache(new JacksonJsonRedisSerializer<>(jsonMapper, MovieFiltersResponse.class),
+                                ttl.movieFilters()));
     }
 
     /** {@code catalog::<cache name>::}, the start of every key of that cache. */

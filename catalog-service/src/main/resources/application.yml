@@ -101,6 +101,7 @@ seatlock:
       movie-shows: 2m     # a movie's showtimes on a day (short: shows drop off the list as they start)
       show: 10m           # show details with seat layout and prices
       show-seating: 10m   # booking-service's seats + prices of a show
+      movie-filters: 10m  # the browse page's cities, genres and languages
 
 springdoc:
   # The OpenAPI JSON (/v3/api-docs) and Swagger UI. The gateway aggregates all three services' docs at

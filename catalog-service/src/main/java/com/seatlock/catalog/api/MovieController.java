@@ -1,10 +1,12 @@
 package com.seatlock.catalog.api;
 
+import com.seatlock.catalog.api.dto.MovieFiltersResponse;
 import com.seatlock.catalog.api.dto.MovieResponse;
 import com.seatlock.catalog.api.dto.MovieShowtimesResponse;
 import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import com.seatlock.catalog.api.dto.PageResponse;
 import com.seatlock.catalog.service.CatalogTime;
+import com.seatlock.catalog.service.FilterOptionsService;
 import com.seatlock.catalog.service.MovieSearch;
 import com.seatlock.catalog.service.MovieService;
 import com.seatlock.catalog.service.PosterService;
@@ -40,13 +42,16 @@ public class MovieController {
     static final int MAX_FILTER_LENGTH = 100;
 
     private final MovieService movies;
+    private final FilterOptionsService filterOptions;
     private final ShowService shows;
     private final PosterService posters;
 
     private final CatalogTime time;
 
-    public MovieController(MovieService movies, ShowService shows, PosterService posters, CatalogTime time) {
+    public MovieController(MovieService movies, FilterOptionsService filterOptions, ShowService shows,
+            PosterService posters, CatalogTime time) {
         this.movies = movies;
+        this.filterOptions = filterOptions;
         this.shows = shows;
         this.posters = posters;
         this.time = time;
@@ -68,6 +73,14 @@ public class MovieController {
             @RequestParam(defaultValue = "0") @Min(0) @Max(10_000) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(50) int size) {
         return movies.search(MovieSearch.of(q, city, genre, language, date), page, size);
+    }
+
+    /** A literal path, so Spring prefers it over {@code /{id}} (which would otherwise fail to parse "filters"). */
+    @GetMapping("/filters")
+    @Operation(summary = "Filter options for browsing",
+            description = "Distinct theatre cities, movie genres and movie languages, each sorted ignoring case.")
+    public MovieFiltersResponse filters() {
+        return filterOptions.filters();
     }
 
     @GetMapping("/{id}")

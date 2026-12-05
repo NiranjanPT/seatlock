@@ -17,7 +17,7 @@ class CacheNamesTest {
                 .filter(field -> Modifier.isStatic(field.getModifiers()) && field.getType() == String.class)
                 .toList();
 
-        assertThat(constants).hasSize(5);
+        assertThat(constants).hasSize(6);
         for (Field field : constants) {
             assertThat((String) field.get(null)).as(field.getName()).matches("[a-z-]+:v\\d+");
         }

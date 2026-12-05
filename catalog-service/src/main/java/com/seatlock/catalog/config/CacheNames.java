@@ -14,19 +14,21 @@ package com.seatlock.catalog.config;
  * <p><b>Which admin write evicts what</b> (keep in step with the {@code @CacheEvict}s; a missing one serves stale
  * data for a whole TTL, and booking copies {@link #SHOW_SEATING}'s names into bookings for good):
  * <pre>
- * write                    | MOVIES | MOVIE | MOVIE_SHOWS | SHOW | SHOW_SEATING
- * -------------------------+--------+-------+-------------+------+-------------
- * movie create             |   all  |       |             |      |
- * movie update             |   all  |  id   |  (1)        |  all |  all
- * movie delete             |   all  |  id   |             |      |
- * poster confirm           |   all  |  id   |             |  all |
- * theatre update           |   all  |       |    all      |  all |  all
- * screen rename            |        |       |    all      |  all |  all
- * show create              |   all  |       |    all      |      |
- * show update / delete     |   all  |       |    all      |  id  |  id
+ * write                    | MOVIES | MOVIE | MOVIE_SHOWS | SHOW | SHOW_SEATING | MOVIE_FILTERS
+ * -------------------------+--------+-------+-------------+------+--------------+--------------
+ * movie create             |   all  |       |             |      |              |     all
+ * movie update             |   all  |  id   |  (1)        |  all |  all         |     all
+ * movie delete             |   all  |  id   |             |      |              |     all
+ * poster confirm           |   all  |  id   |             |  all |              |
+ * theatre create / delete  |        |       |             |      |              |     all
+ * theatre update           |   all  |       |    all      |  all |  all         |     all
+ * screen rename            |        |       |    all      |  all |  all         |
+ * show create              |   all  |       |    all      |      |              |
+ * show update / delete     |   all  |       |    all      |  id  |  id          |
  * </pre>
  * (1) Showtimes hold no movie fields; the only one that could change them, the duration, is locked once shows exist.
- * Theatre/screen create and layout changes evict nothing: no cached response contains them until a show exists.
+ * Screen create and layout changes evict nothing: no cached response contains them until a show exists. A theatre's
+ * create and delete only change the city list ({@link #MOVIE_FILTERS}).
  */
 public final class CacheNames {
 
@@ -43,6 +45,8 @@ public final class CacheNames {
      * (entries cached before that had none, and booking failed on them after the P5 deploy).
      */
     public static final String SHOW_SEATING = "show-seating:v2";
+    /** The browse page's filter options (cities, genres, languages): {@code MovieFiltersResponse}, one key. */
+    public static final String MOVIE_FILTERS = "movie-filters:v1";
 
     private CacheNames() {
     }

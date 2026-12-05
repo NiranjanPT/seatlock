@@ -2,6 +2,7 @@ package com.seatlock.catalog;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.seatlock.catalog.api.dto.MovieFiltersResponse;
 import com.seatlock.catalog.api.dto.MovieResponse;
 import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import com.seatlock.catalog.api.dto.PageResponse;
@@ -9,6 +10,7 @@ import com.seatlock.catalog.api.dto.ScreenRequest;
 import com.seatlock.catalog.api.dto.ShowRequest;
 import com.seatlock.catalog.api.dto.ShowResponse;
 import com.seatlock.catalog.api.dto.TheatreRequest;
+import com.seatlock.catalog.api.dto.TheatreResponse;
 import com.seatlock.common.catalog.ShowSeatingInfo;
 import java.time.LocalDate;
 import java.util.List;
@@ -239,5 +241,42 @@ class CachingIT extends AbstractIntegrationTest {
                 .expectBody().jsonPath("$.movieTitle").isEqualTo(movie.title());
 
         assertThat(redis.hasKey("catalog::show-seating:v2::" + show.id())).isTrue();
+    }
+
+    // ---------------------------------------------------------------- filter options (one key, evicted by writes)
+
+    private MovieFiltersResponse filters() {
+        return client.get().uri("/api/v1/movies/filters").exchange()
+                .expectStatus().isOk()
+                .expectBody(MovieFiltersResponse.class).returnResult().getResponseBody();
+    }
+
+    @Test
+    void filterOptionsAreCachedUnderOneVersionedKeyWithATtl() {
+        filters();
+
+        String json = redis.opsForValue().get("catalog::movie-filters:v1::all");
+
+        assertThat(json).startsWith("{").contains("\"cities\":[").doesNotContain("@class");
+        assertThat(redis.getExpire("catalog::movie-filters:v1::all")).isPositive();
+    }
+
+    @Test
+    void movieAndTheatreWritesEvictTheFilterOptions() {
+        filters(); // cached
+
+        String language = "Evictlang" + unique();
+        createMovie(movieRequest("Movie " + unique(), language, List.of("Drama")));
+        assertThat(filters().languages()).contains(language);
+
+        String city = "Evictcity" + unique();
+        TheatreResponse theatre = createTheatre(city);
+        assertThat(filters().cities()).contains(city);
+
+        client.delete().uri("/api/v1/theatres/{id}", theatre.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .exchange()
+                .expectStatus().isNoContent();
+        assertThat(filters().cities()).doesNotContain(city);
     }
 }

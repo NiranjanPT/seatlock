@@ -158,6 +158,9 @@ Content-Type: application/json
 ### 2.3 Browse movies (public: no token). Filters: q, city, genre, language, date (yyyy-MM-dd); page, size
 GET {{baseUrl}}/api/v1/movies?city=Bengaluru&page=0&size=20
 
+### 2.3a Filter options for the browse page (public): distinct cities (from theatres), genres and languages
+GET {{baseUrl}}/api/v1/movies/filters
+
 ### 2.4 Movie details (public); posterUrl redirects to a short-lived download URL
 GET {{baseUrl}}/api/v1/movies/{{movie.response.body.$.id}}
 

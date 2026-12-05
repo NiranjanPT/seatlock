@@ -250,6 +250,9 @@ Without the header, a cookie is ignored. That and `SameSite=Strict` make the coo
 - **Browse without a token:** `GET /api/v1/movies` (filters `q`, `city`, `genre`, `language`, `date`; `page`,
   `size` ≤ 50), `/api/v1/movies/{id}`, `/api/v1/movies/{id}/shows?city=&date=` (grouped by theatre),
   `/api/v1/shows/{id}` (seat map with seat ids such as `A7`, and the price per category), `/api/v1/theatres`.
+- **Filter options:** `GET /api/v1/movies/filters` returns the distinct theatre cities, movie genres and languages
+  (sorted, one spelling per value ignoring case), so the browse page hard-codes no list. Cached under one key and
+  evicted by movie and theatre writes.
 - **Admin (ADMIN token)** creates movies, theatres, screens and shows on the same paths with `POST`/`PUT`/`DELETE`.
   `PUT /api/v1/theatres/{t}/screens/{s}/layout` builds a seat map from rows, columns, a category per row, aisles
   and gaps.

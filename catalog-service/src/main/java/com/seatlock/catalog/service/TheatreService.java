@@ -70,14 +70,15 @@ public class TheatreService {
     }
 
     @Transactional
+    @CacheEvict(cacheNames = CacheNames.MOVIE_FILTERS, allEntries = true)
     public TheatreResponse create(TheatreRequest request) {
         Theatre theatre = new Theatre(request.name().trim(), request.city().trim(), request.address().trim());
         return mapper.toResponse(theatres.save(theatre));
     }
 
     @Transactional
-    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS, CacheNames.SHOW_SEATING, CacheNames.MOVIES},
-            allEntries = true)
+    @CacheEvict(cacheNames = {CacheNames.SHOW, CacheNames.MOVIE_SHOWS, CacheNames.SHOW_SEATING, CacheNames.MOVIES,
+            CacheNames.MOVIE_FILTERS}, allEntries = true)
     public TheatreResponse update(UUID id, TheatreRequest request) {
         Theatre theatre = findTheatre(id);
         theatre.update(request.name().trim(), request.city().trim(), request.address().trim());
@@ -85,6 +86,7 @@ public class TheatreService {
     }
 
     @Transactional
+    @CacheEvict(cacheNames = CacheNames.MOVIE_FILTERS, allEntries = true)
     public void delete(UUID id) {
         Theatre theatre = findTheatre(id);
         if (screens.existsByTheatreId(id)) {
