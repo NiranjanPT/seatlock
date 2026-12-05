@@ -90,15 +90,21 @@ public class MovieController {
     }
 
     /**
-     * Use as an {@code <img src>}: answers 302 with a short-lived presigned URL of the image in S3/MinIO. Browsers may
-     * reuse the redirect for a few minutes, well within the URL's validity.
+     * Use as an {@code <img src>}: answers 302 with a short-lived presigned URL of the image in S3/MinIO. The browser
+     * may reuse the redirect for the URL's lifetime minus a safety margin ({@link PosterService#redirectMaxAge}, 14 of
+     * 15 min), so a cached redirect never points at an expired URL. {@code private}: the URL is signed, so shared caches
+     * (proxies, CDNs) must not keep it. The {@code ?v=} in the poster URL changes with every new poster, so a cached
+     * redirect never shows an old image.
      */
     @GetMapping("/{id}/poster")
     @Operation(summary = "Redirect (302) to the movie's poster image", description = "404 if it has no poster.")
     public ResponseEntity<Void> poster(@PathVariable UUID id) {
+        Duration reuseFor = posters.redirectMaxAge();
+        CacheControl cache = reuseFor.isPositive() ? CacheControl.maxAge(reuseFor).cachePrivate()
+                : CacheControl.noStore();
         return ResponseEntity.status(HttpStatus.FOUND)
                 .location(posters.downloadUrl(id))
-                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(5)).cachePrivate())
+                .cacheControl(cache)
                 .build();
     }
 

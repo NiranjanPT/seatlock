@@ -95,6 +95,8 @@ class PosterUploadIT extends AbstractIntegrationTest {
                 HttpRequest.newBuilder(URI.create("http://localhost:" + port + posterUrl)).build(),
                 HttpResponse.BodyHandlers.discarding());
         assertThat(redirect.statusCode()).isEqualTo(302);
+        // Reusable for the URL's 15 min minus the 1 min margin, by the browser only (the URL is signed)
+        assertThat(redirect.headers().firstValue("Cache-Control")).hasValue("max-age=840, private");
         String location = redirect.headers().firstValue("Location").orElseThrow();
         HttpResponse<byte[]> image = http.send(HttpRequest.newBuilder(URI.create(location)).build(),
                 HttpResponse.BodyHandlers.ofByteArray());

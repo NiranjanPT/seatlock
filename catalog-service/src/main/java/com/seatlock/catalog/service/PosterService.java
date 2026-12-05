@@ -7,6 +7,7 @@ import com.seatlock.catalog.config.CacheNames;
 import com.seatlock.catalog.config.StorageProperties;
 import com.seatlock.catalog.domain.Movie;
 import java.net.URI;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -121,6 +122,21 @@ public class PosterService {
         }
         movie.setPosterKey(null);
         objects.deleteAfterCommit(key);
+    }
+
+    /**
+     * Safety margin between the end of a cached poster redirect and the expiry of the presigned URL inside it: a browser
+     * that follows its cached redirect in the last second must still get a URL that is valid while the image loads, even
+     * with some clock difference between this service, the browser and S3.
+     */
+    public static final Duration REDIRECT_CACHE_MARGIN = Duration.ofMinutes(1);
+
+    /**
+     * How long a browser may reuse the poster redirect: the presigned URL's lifetime minus {@link
+     * #REDIRECT_CACHE_MARGIN} (15 min → 14 min). Zero or negative means "do not cache".
+     */
+    public Duration redirectMaxAge() {
+        return properties.downloadUrlTtl().minus(REDIRECT_CACHE_MARGIN);
     }
 
     /** A short-lived presigned GET URL for the movie's poster. */
