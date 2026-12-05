@@ -15,7 +15,7 @@ export function renderApp(path = '/') {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   const user = userEvent.setup();
   render(
-    <AppProviders queryClient={createQueryClient()}>
+    <AppProviders queryClient={createQueryClient({ retryDelay: 0 })}>
       <RouterProvider router={router} />
     </AppProviders>,
   );
