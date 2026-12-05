@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import type { Booking } from '../../api/bookingApi';
+import { formatShowDateTime } from '../../lib/format';
 import { booking, problem } from '../../test/booking';
 import { page } from '../../test/catalog';
 import { renderApp, withSessionCookie } from '../../test/render';
@@ -60,17 +61,16 @@ describe('my bookings', () => {
 
     await screen.findByRole('list', { name: 'Bookings' });
     expect(within(card('Orbit Nine')).getByText('Confirmed')).toBeInTheDocument();
-    expect(within(card('Orbit Nine')).getByRole('link', { name: 'View ticket: Orbit Nine' })).toHaveAttribute(
-      'href',
-      `/bookings/${upcoming.bookingId}`,
-    );
+    expect(
+      within(card('Orbit Nine')).getByRole('link', { name: /^View ticket: Orbit Nine, / }),
+    ).toHaveAttribute('href', `/bookings/${upcoming.bookingId}`);
     expect(within(card('Orbit Nine')).getByText(/Seats A1, A2 · ₹300.00/)).toBeInTheDocument();
     expect(within(card('The Long Monsoon')).getByText('Failed')).toBeInTheDocument();
     expect(within(card('The Long Monsoon')).getByRole('link', { name: /View details/ })).toBeInTheDocument();
     expect(within(card('Kitchen Kings')).getByText('Past')).toBeInTheDocument();
     expect(
       screen.getAllByRole('button', { name: /^Cancel booking/ }).map((b) => b.getAttribute('aria-label')),
-    ).toEqual(['Cancel booking: Orbit Nine']);
+    ).toEqual([`Cancel booking: Orbit Nine, ${formatShowDateTime(upcoming.showStartTime)}`]);
   });
 
   it('pages through with the page in the URL', async () => {
@@ -96,7 +96,7 @@ describe('my bookings', () => {
       }),
     );
     const { user } = renderApp('/bookings');
-    const cancelButton = await screen.findByRole('button', { name: 'Cancel booking: Orbit Nine' });
+    const cancelButton = await screen.findByRole('button', { name: /^Cancel booking: Orbit Nine, / });
 
     await user.click(cancelButton);
     const dialog = screen.getByRole('dialog', { name: 'Cancel this booking?' });
@@ -129,7 +129,7 @@ describe('my bookings', () => {
       ),
     );
     const { user } = renderApp('/bookings');
-    await user.click(await screen.findByRole('button', { name: 'Cancel booking: Orbit Nine' }));
+    await user.click(await screen.findByRole('button', { name: /^Cancel booking: Orbit Nine, / }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel booking' }));
     const dialog = screen.getByRole('dialog');
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(
@@ -143,7 +143,7 @@ describe('my bookings', () => {
         problem(409, 'booking-not-cancellable', 'Only a confirmed booking can be cancelled'),
       ),
     );
-    await user.click(screen.getByRole('button', { name: 'Cancel booking: Orbit Nine' }));
+    await user.click(screen.getByRole('button', { name: /^Cancel booking: Orbit Nine, / }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel booking' }));
     expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(
       'Only a confirmed booking can be cancelled',

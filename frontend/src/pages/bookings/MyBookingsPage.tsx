@@ -97,6 +97,8 @@ export function MyBookingsPage() {
           <ul aria-label="Bookings" className="space-y-3">
             {bookings.data.content.map((booking) => {
               const past = Date.parse(booking.showStartTime) <= now;
+              // Two bookings for the same movie must not get identical names for screen readers
+              const which = `${booking.movieTitle}, ${formatShowDateTime(booking.showStartTime)}`;
               return (
                 <li key={booking.bookingId}>
                   <article
@@ -124,7 +126,7 @@ export function MyBookingsPage() {
                     <div className="flex gap-2">
                       <Link
                         to={`/bookings/${booking.bookingId}`}
-                        aria-label={`${booking.status === 'CONFIRMED' ? 'View ticket' : 'View details'}: ${booking.movieTitle}`}
+                        aria-label={`${booking.status === 'CONFIRMED' ? 'View ticket' : 'View details'}: ${which}`}
                         className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold hover:bg-slate-50"
                       >
                         {booking.status === 'CONFIRMED' ? 'View ticket' : 'View details'}
@@ -132,7 +134,7 @@ export function MyBookingsPage() {
                       {booking.status === 'CONFIRMED' && !past && (
                         <Button
                           variant="ghost"
-                          aria-label={`Cancel booking: ${booking.movieTitle}`}
+                          aria-label={`Cancel booking: ${which}`}
                           onClick={() => {
                             setCancelError(null);
                             setToCancel(booking);
