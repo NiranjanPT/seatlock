@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -148,6 +149,17 @@ public class HoldService {
     /** The user's own hold. */
     public SeatHold getHold(UUID userId, UUID showId, UUID holdId) {
         return ownHold(userId, showId, holdId);
+    }
+
+    /**
+     * The user's running hold for this show, if any: ACTIVE and not yet expired. An ACTIVE hold past its expiry (the
+     * sweeper has not closed it yet) counts as none, because its seats can already be taken over. Lets the seat page
+     * restore a hold after a reload or in another tab; there is at most one (partial unique index).
+     */
+    public Optional<SeatHold> activeHold(UUID userId, UUID showId) {
+        Instant now = clock.instant();
+        return holds.findByUserIdAndShowIdAndStatus(userId, showId, HoldStatus.ACTIVE)
+                .filter(hold -> hold.getExpiresAt().isAfter(now));
     }
 
     /**

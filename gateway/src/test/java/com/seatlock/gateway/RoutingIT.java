@@ -55,6 +55,7 @@ class RoutingIT extends AbstractGatewayIT {
             // booking: nested under shows (must win over catalog's /api/v1/shows/**), bookings, analytics
             "GET,    /api/v1/shows/s1/seats,                      booking",
             "POST,   /api/v1/shows/s1/holds,                      booking",
+            "GET,    /api/v1/shows/s1/holds/me,                   booking",
             "GET,    /api/v1/shows/s1/holds/h1,                   booking",
             "DELETE, /api/v1/shows/s1/holds/h1,                   booking",
             "POST,   /api/v1/bookings,                            booking",

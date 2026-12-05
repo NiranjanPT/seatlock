@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.TestPropertySource;
 
 /**
@@ -107,5 +108,24 @@ class HoldExpiryIT extends AbstractIntegrationTest {
         assertThat(holdStatus(old.holdId())).isEqualTo("EXPIRED");
         assertThat(seatRow(show.showId(), "A1").status()).isEqualTo("AVAILABLE");
         assertThat(seatRow(show.showId(), "A3")).isEqualTo(new SeatRow("HELD", next.holdId()));
+    }
+
+    @Test
+    void anExpiredButUnsweptHoldIsNotRestoredByHoldsMe() {
+        ShowSeatingInfo show = catalog.newShow();
+        HoldResponse hold = hold(alice, show.showId(), "A1");
+        client.get().uri("/api/v1/shows/{s}/holds/me", show.showId())
+                .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(alice)))
+                .exchange()
+                .expectStatus().isOk();
+
+        awaitExpiry(show, hold, "A1");
+
+        // Still ACTIVE in the table (the sweeper is off), but its time is up: the seat page must not show a countdown
+        assertThat(holdStatus(hold.holdId())).isEqualTo("ACTIVE");
+        client.get().uri("/api/v1/shows/{s}/holds/me", show.showId())
+                .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(alice)))
+                .exchange()
+                .expectStatus().isNoContent();
     }
 }

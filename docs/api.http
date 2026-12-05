@@ -170,7 +170,7 @@ GET {{baseUrl}}/api/v1/movies/{{movie.response.body.$.id}}/shows?city=Bengaluru&
 ### 2.6 Show details: movie, venue, seat layout and prices (public)
 GET {{baseUrl}}/api/v1/shows/{{show.response.body.$.id}}
 
-### 2.7 Live seat map: AVAILABLE / HELD / BOOKED per seat (needs a token)
+### 2.7 Live seat map: AVAILABLE / HELD / BOOKED per seat, plus maxSeatsPerHold (needs a token)
 GET {{baseUrl}}/api/v1/shows/{{show.response.body.$.id}}/seats
 Authorization: Bearer {{login.response.body.$.accessToken}}
 
@@ -183,6 +183,10 @@ Content-Type: application/json
 {
   "seatIds": ["D6", "D8"]
 }
+
+### 2.8a Your running hold for this show (the seat page restores it after a reload): 200 with the hold, 204 if none
+GET {{baseUrl}}/api/v1/shows/{{show.response.body.$.id}}/holds/me
+Authorization: Bearer {{login.response.body.$.accessToken}}
 
 ### 2.9 Check out (mock payment; simulate SUCCESS or FAILURE). The Idempotency-Key makes a retry safe: one key per
 #     "Pay" click. 201 CONFIRMED with a ticket code; FAILURE → 402 and the seats are released.

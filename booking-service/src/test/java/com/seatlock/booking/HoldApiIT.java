@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 /** The hold API end to end: HTTP → security → service → PostgreSQL + Redis, with catalog stubbed. */
 class HoldApiIT extends AbstractIntegrationTest {
@@ -75,6 +76,7 @@ class HoldApiIT extends AbstractIntegrationTest {
                 .expectStatus().isOk()
                 .expectBody(SeatMapResponse.class).returnResult().getResponseBody();
 
+        assertThat(map.maxSeatsPerHold()).isEqualTo(10);   // MAX_SEATS_PER_HOLD default, for the seat page
         assertThat(map.seats()).extracting(SeatResponse::seatId)
                 .containsExactly("A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5");
         SeatResponse a2 = map.seats().get(1);
@@ -122,6 +124,26 @@ class HoldApiIT extends AbstractIntegrationTest {
                 .exchange()
                 .expectStatus().isForbidden();
         assertThat(holdStatus(hold.holdId())).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void holdsMeReturnsTheCallersRunningHoldOrNoContent() {
+        ShowSeatingInfo show = catalog.newShow();
+        getMyHold(alice, show.showId()).expectStatus().isNoContent().expectBody().isEmpty();
+
+        HoldResponse hold = hold(alice, show.showId(), "A2", "A1");
+
+        // The owner gets exactly what POST returned (restoring a hold after a reload)
+        getMyHold(alice, show.showId()).expectStatus().isOk().expectBody(HoldResponse.class).isEqualTo(hold);
+        // Somebody else, or the same user for another show, has no hold
+        getMyHold(bob, show.showId()).expectStatus().isNoContent();
+        getMyHold(alice, catalog.newShow().showId()).expectStatus().isNoContent();
+
+        client.delete().uri("/api/v1/shows/{s}/holds/{h}", show.showId(), hold.holdId())
+                .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(alice)))
+                .exchange()
+                .expectStatus().isNoContent();
+        getMyHold(alice, show.showId()).expectStatus().isNoContent();
     }
 
     @Test
@@ -223,6 +245,10 @@ class HoldApiIT extends AbstractIntegrationTest {
                 .header("X-User-Id", alice.toString())   // gateway-style headers are never trusted alone
                 .exchange()
                 .expectStatus().isUnauthorized();
+        client.get().uri("/api/v1/shows/{id}/holds/me", showId)
+                .header("X-User-Id", alice.toString())
+                .exchange()
+                .expectStatus().isUnauthorized();
     }
 
     @Test
@@ -241,5 +267,11 @@ class HoldApiIT extends AbstractIntegrationTest {
                 .contains("seatlock_hold_requests_total{application=\"booking-service\",outcome=\"seats_unavailable\"}")
                 .contains("seatlock_holds_closed_total{application=\"booking-service\",reason=\"expired\"}")
                 .contains("seatlock_hold_redis_fallbacks_total");
+    }
+
+    private RestTestClient.ResponseSpec getMyHold(UUID userId, UUID showId) {
+        return client.get().uri("/api/v1/shows/{s}/holds/me", showId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(tokenFor(userId)))
+                .exchange();
     }
 }

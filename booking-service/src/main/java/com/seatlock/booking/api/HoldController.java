@@ -54,6 +54,19 @@ public class HoldController {
         return ResponseEntity.created(location).body(mapper.toResponse(hold));
     }
 
+    /**
+     * The caller's running hold for this show: 200 with the hold, or 204 when there is none (a normal answer, not an
+     * error). The literal path wins over {@code /{holdId}}.
+     */
+    @GetMapping("/me")
+    @Operation(summary = "Your active hold for this show",
+            description = "200 with the hold while it runs; 204 when you hold no seats for this show.")
+    ResponseEntity<HoldResponse> mine(@PathVariable UUID showId, @AuthenticationPrincipal AuthenticatedUser user) {
+        return holdService.activeHold(user.id(), showId)
+                .map(hold -> ResponseEntity.ok(mapper.toResponse(hold)))
+                .orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
     @GetMapping("/{holdId}")
     @Operation(summary = "One of your holds")
     HoldResponse get(@PathVariable UUID showId, @PathVariable UUID holdId,
