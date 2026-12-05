@@ -43,8 +43,10 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       # A cache command that takes longer fails and the read falls back to PostgreSQL; after a few such failures the
-      # "redis" circuit breaker skips Redis entirely (CircuitBreakingRedisCacheWriter)
-      timeout: 2s
+      # "redis" circuit breaker skips Redis entirely (CircuitBreakingRedisCacheWriter). A cache hit normally takes about
+      # 1 ms, so 500 ms (the gateway's value) is generous, and a hung Redis costs each request at most that long until
+      # the breaker opens.
+      timeout: ${REDIS_COMMAND_TIMEOUT:500ms}
   cache:
     # Caches, TTLs and JSON serialisation are defined in CacheConfig (seatlock.cache.ttl below)
     type: redis
@@ -82,13 +84,16 @@ seatlock:
       max-poster-size: 5MB
   redis:
     # Circuit breaker for the cache's Redis calls (RedisCircuitBreakerConfig), same keys as booking and the gateway.
-    # Opens when at least half of the last 10 calls (and at least 5) failed or took 1 s or more; then Redis is skipped
-    # for 10 s (reads go straight to PostgreSQL, nothing is cached), and 2 trial calls decide whether to close.
+    # Opens when at least half of the last 10 calls (and at least 5) failed or took 250 ms or more; then Redis is
+    # skipped for 10 s (reads go straight to PostgreSQL, nothing is cached), and 2 trial calls decide whether to close.
+    # Same values as the gateway: one slow call (e.g. a GC pause) is 1 of at least 5, far from 50 %, so it cannot open
+    # the breaker on its own.
     circuit-breaker:
       sliding-window-size: 10
       minimum-number-of-calls: 5
       failure-rate-threshold: 50
-      slow-call-duration-threshold: 1s
+      # Below the 500 ms command timeout: a Redis that answers but slowly also opens the breaker
+      slow-call-duration-threshold: 250ms
       slow-call-rate-threshold: 50
       wait-in-open-state: ${REDIS_BREAKER_WAIT:10s}
       permitted-calls-in-half-open-state: 2

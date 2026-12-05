@@ -18,14 +18,14 @@ import org.springframework.dao.DataAccessException;
  * so all three behave alike when Redis is down.
  *
  * <p><b>Why:</b> Redis is only a read cache here; PostgreSQL is the source of truth. But a Redis that hangs (paused,
- * network partition) made every cached read wait for the 2 s Redis timeout, and the put after it another 2 s, before
- * the database answered. The breaker notices the failures and then skips Redis immediately ("open"): reads go straight
+ * network partition) made every cached read wait for the Redis command timeout (500 ms), and the put after it as long
+ * again, before the database answered. The breaker notices the failures and then skips Redis immediately ("open"): reads go straight
  * to PostgreSQL. After {@code wait-in-open-state} it lets a few trial calls through ("half-open"); if they succeed it
  * closes again and caching resumes.
  *
  * <p><b>What counts as a failure:</b> only {@link DataAccessException}, which is how Spring Data Redis reports
  * connection failures, timeouts and command errors. Calls slower than {@code slow-call-duration-threshold} count as
- * slow, so a Redis that answers but takes a second per call also opens the breaker.
+ * slow, so a Redis that answers but takes 250 ms or more per call also opens the breaker.
  *
  * <p><b>Observability:</b> {@code resilience4j_circuitbreaker_state{name="redis",state="open"}} is 1 while open, plus
  * call counters by outcome (including {@code not_permitted}). Every state change is logged at WARN.

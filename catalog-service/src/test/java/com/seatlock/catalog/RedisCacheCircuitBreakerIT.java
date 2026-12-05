@@ -20,7 +20,7 @@ import org.testcontainers.containers.GenericContainer;
 
 /**
  * Redis hangs (container paused: connections stay open, nothing answers, like a network partition) → the first read
- * pays the 2 s Redis timeouts, the breaker opens, and every following read is fast again, straight from PostgreSQL. An
+ * pays the 500 ms Redis timeouts (twice), the breaker opens, and every following read is fast again, straight from PostgreSQL. An
  * admin write meanwhile succeeds although its eviction cannot run. When Redis is back, the breaker closes, the cache
  * whose eviction was skipped is cleared (no stale read, ever), and caching resumes.
  *
@@ -63,11 +63,11 @@ class RedisCacheCircuitBreakerIT extends AbstractIntegrationTest {
 
         pauseRedis();
 
-        // First read: the cache get times out (2 s), PostgreSQL answers, then the put times out too (2 s): writes are
-        // synchronous, so their failures reach the breaker. Two failures: the breaker opens.
+        // First read: the cache get times out (500 ms), PostgreSQL answers, then the put times out too (500 ms): writes
+        // are synchronous, so their failures reach the breaker. Two failures: the breaker opens.
         long first = System.nanoTime();
         assertThat(getTitle(movie.id())).isEqualTo(movie.title());
-        assertThat(millisSince(first)).as("first read pays the get and the put timeout").isGreaterThanOrEqualTo(3_500);
+        assertThat(millisSince(first)).as("first read pays the get and the put timeout").isGreaterThanOrEqualTo(900);
         assertThat(redisCircuitBreaker.getState()).isEqualTo(CircuitBreaker.State.OPEN);
 
         // Breaker open: Redis is not even called, reads are fast and correct
