@@ -9,6 +9,7 @@ import {
   type MovieSearchParams,
 } from '../../api/catalogApi';
 import { useAuthStore } from '../../auth/authStore';
+import { FilterSelect } from '../../components/FilterSelect';
 import { QueryError } from '../../components/QueryError';
 import { Button, EmptyState, PageHeading } from '../../components/ui';
 import { useDebouncedCallback } from '../../lib/useDebouncedCallback';
@@ -55,18 +56,22 @@ export function MoviesPage() {
   /**
    * A filter change starts again at page 1. Selects and Reset push a history entry (Back undoes them); typed search
    * replaces the current one, so a search does not leave one entry per pause in typing. No scroll jump either way.
+   *
+   * `flushSync`: the controls are driven by the URL, so the URL change must render at once. React Router otherwise
+   * renders navigations in a transition; until it commits, a select would still show (and its next change would
+   * build on) the previous URL, e.g. drop a search term that had just been applied.
    */
   const update = (changes: Partial<BrowseState>, replace = false) => {
-    setSearchParams(toSearchParams({ ...state, page: 1, ...changes }), { replace, preventScrollReset: true });
+    setSearchParams(toSearchParams({ ...state, page: 1, ...changes }), {
+      replace,
+      preventScrollReset: true,
+      flushSync: true,
+    });
   };
-  const [searchSoon, cancelSearch] = useDebouncedCallback((q: string) => {
-    if (q.trim() !== state.q) update({ q }, true);
-  }, SEARCH_DEBOUNCE_MS);
-
-  const reset = () => {
-    cancelSearch();
-    update(NO_FILTERS);
+  const search = (q: string, replace: boolean) => {
+    if (q.trim() !== state.q) update({ q }, replace);
   };
+  const reset = () => update(NO_FILTERS);
 
   const data = movies.data;
   return (
@@ -79,14 +84,7 @@ export function MoviesPage() {
         onSubmit={(event: FormEvent) => event.preventDefault()}
         className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto] lg:items-end"
       >
-        <SearchBox
-          value={state.q}
-          onType={searchSoon}
-          onSubmit={(q) => {
-            cancelSearch();
-            if (q.trim() !== state.q) update({ q });
-          }}
-        />
+        <SearchBox value={state.q} onSearch={search} />
         <FilterSelect
           label="City"
           allLabel="All cities"
@@ -192,25 +190,35 @@ function SystemEmpty() {
 }
 
 /**
- * The search box keeps what is typed in local state and reports it (debounced) upwards. When the URL changes from
- * outside (Back/Forward, Reset), the box follows: the "adjust state during render" pattern, which React recommends
- * over syncing in an effect (one render, no flash of the old text).
+ * The search box keeps what is typed in local state and sends it upwards once typing pauses (debounced). When the URL
+ * changes from outside (Back/Forward, Reset), the box follows, using the "adjust state during render" pattern React
+ * recommends over syncing in an effect.
+ *
+ * `sent` tells the two apart: a URL value equal to the term this box last sent is its own update arriving, and the
+ * text is kept, because more letters may have been typed since ("dun" while "du" arrives). Overwriting it would eat
+ * those keystrokes.
  */
-function SearchBox({
-  value,
-  onType,
-  onSubmit,
-}: {
-  value: string;
-  onType: (q: string) => void;
-  onSubmit: (q: string) => void;
-}) {
+function SearchBox({ value, onSearch }: { value: string; onSearch: (q: string, replace: boolean) => void }) {
   const [text, setText] = useState(value);
   const [lastValue, setLastValue] = useState(value);
+  const [sent, setSent] = useState(value);
   if (value !== lastValue) {
     setLastValue(value);
-    setText(value);
+    if (value !== sent) {
+      setText(value);
+      setSent(value);
+    }
   }
+
+  const send = (q: string, replace: boolean) => {
+    setSent(q.trim());
+    onSearch(q, replace);
+  };
+  const [sendSoon, cancel] = useDebouncedCallback((q: string) => {
+    // Skip if the text was replaced from outside (Back, Reset) after this keystroke
+    if (q === text) send(q, true);
+  }, SEARCH_DEBOUNCE_MS);
+
   const id = useId();
   return (
     <div className="flex flex-col gap-1">
@@ -226,53 +234,16 @@ function SearchBox({
         autoComplete="off"
         onChange={(event) => {
           setText(event.target.value);
-          onType(event.target.value);
+          sendSoon(event.target.value);
         }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') onSubmit(text);
+          if (event.key === 'Enter') {
+            cancel();
+            send(text, false);
+          }
         }}
         className="focus:border-brand-600 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
       />
-    </div>
-  );
-}
-
-function FilterSelect({
-  label,
-  allLabel,
-  value,
-  options = [],
-  onChange,
-}: {
-  label: string;
-  allLabel: string;
-  value: string;
-  options?: string[];
-  onChange: (value: string) => void;
-}) {
-  const id = useId();
-  // A shared link may carry a value in another case ("pune"), or one that no longer exists: show it anyway, so the
-  // select never claims "All" while the list is filtered
-  const match = options.find((option) => option.toLowerCase() === value.toLowerCase());
-  const choices = value && !match ? [value, ...options] : options;
-  return (
-    <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-sm font-medium text-slate-700">
-        {label}
-      </label>
-      <select
-        id={id}
-        value={match ?? value}
-        onChange={(event) => onChange(event.target.value)}
-        className="focus:border-brand-600 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-      >
-        <option value="">{allLabel}</option>
-        {choices.map((option) => (
-          <option key={option} value={option}>
-            {option}
-          </option>
-        ))}
-      </select>
     </div>
   );
 }
