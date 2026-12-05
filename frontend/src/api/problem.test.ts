@@ -61,4 +61,18 @@ describe('toProblem', () => {
     expect(axios.isAxiosError(new Error('boom'))).toBe(false);
     expect(toProblem(new Error('boom'))).toMatchObject({ status: 0, detail: 'boom' });
   });
+
+  it('reads Retry-After and the booking problem properties the UI reacts to', () => {
+    const problem = toProblem(
+      axiosError(
+        409,
+        { type: 'urn:seatlock:problem:seats-unavailable', seatIds: ['A2', 'A3'], bookingId: 'b-1' },
+        { 'retry-after': '7' },
+      ),
+    );
+    expect(problem).toMatchObject({ retryAfterSeconds: 7, seatIds: ['A2', 'A3'], bookingId: 'b-1' });
+    const odd = toProblem(axiosError(429, { seatIds: ['A1', 2] }, { 'retry-after': 'soon' }));
+    expect(odd.retryAfterSeconds).toBeUndefined();
+    expect(odd.seatIds).toBeUndefined();
+  });
 });

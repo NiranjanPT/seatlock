@@ -1,5 +1,6 @@
 import axios, { type InternalAxiosRequestConfig } from 'axios';
 import { useAuthStore } from '../auth/authStore';
+import { recordServerDate } from '../lib/serverClock';
 import { CORRELATION_HEADER } from './problem';
 import { refreshAccessToken } from './refresh';
 
@@ -10,6 +11,7 @@ import { refreshAccessToken } from './refresh';
 export const api = axios.create({ baseURL: '/api/v1' });
 
 type RetriableConfig = InternalAxiosRequestConfig & { _retried?: boolean };
+type TimedConfig = InternalAxiosRequestConfig & { _sentAt?: number };
 
 /** Login, register, refresh and logout answer 401 for their own reasons; refreshing would not help. */
 function isAuthEndpoint(url: string | undefined): boolean {
@@ -25,8 +27,32 @@ api.interceptors.request.use((config) => {
   if (token) {
     config.headers.set('Authorization', `Bearer ${token}`);
   }
+  // For the server clock estimate (serverClock.ts): when the request left
+  (config as TimedConfig)._sentAt = Date.now();
   return config;
 });
+
+/** Every response (errors too) carries the server's `Date`: feed it to the clock-skew estimate. */
+function sampleServerClock(config: InternalAxiosRequestConfig | undefined, headers: unknown) {
+  const sentAt = (config as TimedConfig | undefined)?._sentAt;
+  if (sentAt !== undefined) {
+    recordServerDate((headers as Record<string, unknown> | undefined)?.date, sentAt, Date.now());
+  }
+}
+
+// Registered before the 401 handler, so it sees the original response
+api.interceptors.response.use(
+  (response) => {
+    sampleServerClock(response.config, response.headers);
+    return response;
+  },
+  (error: unknown) => {
+    if (axios.isAxiosError(error) && error.response) {
+      sampleServerClock(error.config, error.response.headers);
+    }
+    throw error;
+  },
+);
 
 api.interceptors.response.use(undefined, async (error: unknown) => {
   if (!axios.isAxiosError(error) || error.response?.status !== 401 || !error.config) {

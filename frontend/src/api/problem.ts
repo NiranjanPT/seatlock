@@ -6,6 +6,21 @@ export const ProblemType = {
   emailAlreadyRegistered: 'urn:seatlock:problem:email-already-registered',
   invalidCredentials: 'urn:seatlock:problem:invalid-credentials',
   invalidRefreshToken: 'urn:seatlock:problem:invalid-refresh-token',
+  // booking-service (holds, checkout, cancel)
+  seatsUnavailable: 'urn:seatlock:problem:seats-unavailable',
+  activeHoldExists: 'urn:seatlock:problem:active-hold-exists',
+  showStarted: 'urn:seatlock:problem:show-started',
+  paymentDeclined: 'urn:seatlock:problem:payment-declined',
+  paymentError: 'urn:seatlock:problem:payment-error',
+  holdLost: 'urn:seatlock:problem:hold-lost',
+  holdExpired: 'urn:seatlock:problem:hold-expired',
+  holdNotActive: 'urn:seatlock:problem:hold-not-active',
+  holdConverted: 'urn:seatlock:problem:hold-converted',
+  checkoutAbandoned: 'urn:seatlock:problem:checkout-abandoned',
+  checkoutInProgress: 'urn:seatlock:problem:checkout-in-progress',
+  idempotencyKeyReused: 'urn:seatlock:problem:idempotency-key-reused',
+  cancellationClosed: 'urn:seatlock:problem:cancellation-closed',
+  bookingNotCancellable: 'urn:seatlock:problem:booking-not-cancellable',
 } as const;
 
 export const CORRELATION_HEADER = 'X-Correlation-Id';
@@ -21,6 +36,12 @@ export interface ApiProblem {
   errors?: Record<string, string>;
   /** The request's correlation id: quote it in bug reports, it finds the request in every service's log */
   correlationId?: string;
+  /** 429 / 503: seconds from the `Retry-After` header */
+  retryAfterSeconds?: number;
+  /** 409 seats-unavailable: the seats that are taken */
+  seatIds?: string[];
+  /** Checkout failures: the booking that was created and failed */
+  bookingId?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -29,6 +50,16 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : undefined;
+}
+
+/** `Retry-After` in seconds (the gateway sends seconds, never an HTTP date). */
+function asSeconds(value: unknown): number | undefined {
+  const seconds = typeof value === 'string' ? Number(value) : NaN;
+  return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : undefined;
 }
 
 function asErrors(value: unknown): Record<string, string> | undefined {
@@ -63,7 +94,8 @@ export function toProblem(error: unknown): ApiProblem {
     };
   }
   const body = asRecord(response.data);
-  const headerId = asString((response.headers as Record<string, unknown>)[CORRELATION_HEADER.toLowerCase()]);
+  const headers = response.headers as Record<string, unknown>;
+  const headerId = asString(headers[CORRELATION_HEADER.toLowerCase()]);
   return {
     status: response.status,
     title: asString(body?.title) ?? response.statusText ?? 'Request failed',
@@ -71,5 +103,8 @@ export function toProblem(error: unknown): ApiProblem {
     type: asString(body?.type),
     errors: asErrors(body?.errors),
     correlationId: asString(body?.correlationId) ?? headerId ?? sentId,
+    retryAfterSeconds: asSeconds(headers['retry-after']),
+    seatIds: asStringArray(body?.seatIds),
+    bookingId: asString(body?.bookingId),
   };
 }
