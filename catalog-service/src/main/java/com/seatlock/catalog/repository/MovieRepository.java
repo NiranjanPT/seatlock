@@ -10,6 +10,8 @@ import org.springframework.data.jpa.repository.Query;
 /** Movies; the search uses {@link JpaSpecificationExecutor} with {@code MovieSpecifications}. */
 public interface MovieRepository extends JpaRepository<Movie, UUID>, JpaSpecificationExecutor<Movie> {
 
+    long countByPosterKeyIsNotNull();
+
     /** Every genre of any movie, once. Genres are stored normalised ({@code Genres}), so grouping by the value is enough. */
     @Query(value = "SELECT g FROM movies, unnest(genres) AS g GROUP BY g ORDER BY lower(g), g", nativeQuery = true)
     List<String> findDistinctGenres();

@@ -17,6 +17,8 @@ class OpenApiIT extends AbstractIntegrationTest {
                 .jsonPath("$.paths['/api/v1/movies/filters'].get").exists()
                 .jsonPath("$.paths['/api/v1/theatres/{theatreId}/screens/{screenId}/layout'].put").exists()
                 .jsonPath("$.paths['/api/v1/shows/{id}']").exists()
+                .jsonPath("$.paths['/api/v1/admin/overview'].get").exists()
+                .jsonPath("$.paths['/api/v1/admin/shows'].get.security[0].bearerAuth").exists()
                 // booking's internal endpoint is not part of the public API (springdoc.paths-to-exclude)
                 .jsonPath("$.paths['/internal/v1/shows/{id}']").doesNotExist()
                 .jsonPath("$.components.securitySchemes.bearerAuth.scheme").isEqualTo("bearer")

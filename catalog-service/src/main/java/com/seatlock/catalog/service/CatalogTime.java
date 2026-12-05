@@ -42,4 +42,13 @@ public class CatalogTime {
         Instant from = startOfDay.isAfter(now) ? startOfDay : now;
         return new Window(from, date.plusDays(1).atStartOfDay(zone).toInstant());
     }
+
+    /**
+     * The local dates {@code from}..{@code to} (both inclusive, either may be null) as an instant window:
+     * {@code [from 00:00, to + 1 day 00:00)} in the cinemas' zone, so a 00:30 IST show belongs to its IST date.
+     */
+    public Window between(LocalDate from, LocalDate to) {
+        return new Window(from == null ? null : from.atStartOfDay(zone).toInstant(),
+                to == null ? null : to.plusDays(1).atStartOfDay(zone).toInstant());
+    }
 }

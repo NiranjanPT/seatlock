@@ -6,14 +6,18 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-public interface ShowRepository extends JpaRepository<Show, UUID> {
+/** Shows; the admin list filters with {@link JpaSpecificationExecutor} and {@code ShowSpecifications}. */
+public interface ShowRepository extends JpaRepository<Show, UUID>, JpaSpecificationExecutor<Show> {
 
     boolean existsByMovieId(UUID movieId);
 
     boolean existsByScreenId(UUID screenId);
+
+    long countByStartTimeAfter(Instant instant);
 
     /**
      * Is there another show on this screen whose {@code [start, end)} range overlaps the given one? Two ranges overlap

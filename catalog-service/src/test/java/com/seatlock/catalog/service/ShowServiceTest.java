@@ -216,7 +216,7 @@ class ShowServiceTest {
         assertThatThrownBy(() -> service.delete(started.getId()))
                 .isInstanceOf(ConflictException.class)
                 .extracting("reason").isEqualTo(ConflictException.Reason.SHOW_STARTED);
-        verify(shows, never()).delete(any());
+        verify(shows, never()).delete(any(Show.class));
     }
 
     @Test

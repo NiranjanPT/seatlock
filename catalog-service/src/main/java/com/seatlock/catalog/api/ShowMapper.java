@@ -1,5 +1,6 @@
 package com.seatlock.catalog.api;
 
+import com.seatlock.catalog.api.dto.AdminShowResponse;
 import com.seatlock.catalog.api.dto.SeatLayoutResponse;
 import com.seatlock.catalog.api.dto.ShowDetailsResponse;
 import com.seatlock.catalog.api.dto.ShowResponse;
@@ -62,6 +63,15 @@ public interface ShowMapper {
     @Mapping(target = "seats", source = "layout.seats")
     @Mapping(target = "prices", source = "show.prices")
     ShowSeatingInfo toSeatingInfo(Show show, SeatLayout layout);
+
+    @Mapping(target = "movieId", source = "movie.id")
+    @Mapping(target = "movieTitle", source = "movie.title")
+    @Mapping(target = "theatreId", source = "screen.theatre.id")
+    @Mapping(target = "theatreName", source = "screen.theatre.name")
+    @Mapping(target = "city", source = "screen.theatre.city")
+    @Mapping(target = "screenId", source = "screen.id")
+    @Mapping(target = "screenName", source = "screen.name")
+    AdminShowResponse toAdminShow(Show show);
 
     /** Prices are always emitted in category order (SILVER, GOLD, RECLINER). */
     default Map<SeatCategory, BigDecimal> copyPrices(Map<SeatCategory, BigDecimal> prices) {
