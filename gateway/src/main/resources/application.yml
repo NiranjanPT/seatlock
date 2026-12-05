@@ -60,7 +60,9 @@ spring:
                 allowed-methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
                 allowed-headers: Authorization, Content-Type, Idempotency-Key, X-Correlation-Id
                 exposed-headers: Location, X-Correlation-Id, Idempotent-Replayed, Retry-After
-                # The API uses a bearer header, never cookies, so credentials (cookies) are not allowed cross-origin.
+                # Cross-origin callers use the bearer header only: no credentials (cookies). The browser's refresh
+                # cookie (auth web mode, X-Auth-Client: web) is same-origin only: the SPA is served from the API's
+                # origin (Vite proxy, nginx), and X-Auth-Client is deliberately not in allowed-headers.
                 allow-credentials: false
                 # Browsers may cache a preflight answer for an hour.
                 max-age: 3600

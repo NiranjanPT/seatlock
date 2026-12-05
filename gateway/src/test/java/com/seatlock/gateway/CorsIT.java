@@ -7,7 +7,10 @@ import com.seatlock.gateway.support.BackendStubs;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 
-/** CORS for the React app on http://localhost:5173: answered by the gateway itself, never by a backend. */
+/**
+ * CORS for cross-origin browser callers (CORS_ALLOWED_ORIGINS, by default the Vite dev origin): answered by the gateway
+ * itself, never by a backend. The SPA normally needs none: it is served from the API's own origin (Vite proxy, nginx).
+ */
 class CorsIT extends AbstractGatewayIT {
 
     private static final String FRONTEND = "http://localhost:5173";
@@ -51,6 +54,21 @@ class CorsIT extends AbstractGatewayIT {
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "x-user-id")
                 .exchange()
                 .expectStatus().isForbidden();
+    }
+
+    @Test
+    void preflightForTheBrowserAuthModeHeaderIsRefused() {
+        // X-Auth-Client: web selects auth's cookie mode. Refusing it cross-origin means another site can never drive
+        // the refresh cookie endpoints with fetch (the SPA itself is same-origin and needs no CORS).
+        client.options().uri("/api/v1/auth/refresh")
+                .header(HttpHeaders.ORIGIN, FRONTEND)
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "x-auth-client")
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectHeader().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS);
+
+        assertThat(BackendStubs.totalRequests()).isZero();
     }
 
     @Test
