@@ -43,6 +43,12 @@ const adminRoutes: RouteObject[] = [
           Component: (await import('./pages/admin/theatres/TheatreEditPage')).TheatreEditPage,
         }),
       },
+      {
+        path: 'theatres/:theatreId/screens/:screenId/layout',
+        lazy: async () => ({
+          Component: (await import('./pages/admin/layout/LayoutBuilderPage')).LayoutBuilderPage,
+        }),
+      },
     ],
   },
 ];

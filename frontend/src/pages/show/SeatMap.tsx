@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { LayoutSeat, Prices, SeatCategory } from '../../api/catalogApi';
 import type { SeatView } from '../../live/seatState';
-import { CATEGORY_STYLE, seatLabel, VIEW_STYLE, VIEW_SYMBOL } from './seatLabels';
+import { CATEGORY_LABEL, CATEGORY_STYLE, seatLabel, VIEW_STYLE, VIEW_SYMBOL } from './seatLabels';
 import { NAVIGATION_KEYS, buildSeatGrid, moveFocus, type NavigationKey } from './seatNavigation';
 
 interface SeatProps {
@@ -59,13 +59,43 @@ const Seat = memo(function Seat({
   );
 });
 
+/** A seat in the read-only preview: a labelled cell, not a button (nothing to pick). */
+const StaticSeat = memo(function StaticSeat({ seat, label }: { seat: LayoutSeat; label: string }) {
+  return (
+    <div
+      role="gridcell"
+      aria-label={label}
+      style={{ gridRow: seat.gridRow, gridColumn: seat.gridCol + 1 }}
+      className="flex justify-center"
+    >
+      <span
+        aria-hidden="true"
+        className={`flex h-8 w-full min-w-7 items-center justify-center bg-white text-xs font-semibold tabular-nums ${CATEGORY_STYLE[seat.category]}`}
+      >
+        {seat.number}
+      </span>
+    </div>
+  );
+});
+
+const NO_VIEWS: Readonly<Record<string, SeatView>> = {};
+const NO_FLAGS: ReadonlySet<string> = new Set();
+const ignore = () => {};
+
 export interface SeatMapProps {
   seats: readonly LayoutSeat[];
   cols: number;
   prices: Prices;
-  views: Readonly<Record<string, SeatView>>;
-  flagged: ReadonlySet<string>;
-  onToggle: (seatId: string) => void;
+  views?: Readonly<Record<string, SeatView>>;
+  flagged?: ReadonlySet<string>;
+  onToggle?: (seatId: string) => void;
+  /**
+   * Draw the layout only (the admin's seat-layout preview): seats are labelled cells, not buttons, with no state and
+   * no keyboard navigation, and the grid says `aria-readonly`.
+   */
+  readOnly?: boolean;
+  /** The grid's accessible name */
+  label?: string;
 }
 
 /**
@@ -76,7 +106,16 @@ export interface SeatMapProps {
  * (roving tabindex), so Tab enters and leaves the map in one step instead of hundreds; arrow keys move between seats
  * (skipping gaps), Home/End jump to the row's ends, Enter/Space (native button) toggles.
  */
-export function SeatMap({ seats, cols, prices, views, flagged, onToggle }: SeatMapProps) {
+export function SeatMap({
+  seats,
+  cols,
+  prices,
+  views = NO_VIEWS,
+  flagged = NO_FLAGS,
+  onToggle = ignore,
+  readOnly = false,
+  label = 'Seat map',
+}: SeatMapProps) {
   const grid = useMemo(() => buildSeatGrid(seats), [seats]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -104,9 +143,10 @@ export function SeatMap({ seats, cols, prices, views, flagged, onToggle }: SeatM
       <div
         ref={containerRef}
         role="grid"
-        aria-label="Seat map"
+        aria-label={label}
+        aria-readonly={readOnly || undefined}
         tabIndex={-1}
-        onKeyDown={onKeyDown}
+        onKeyDown={readOnly ? undefined : onKeyDown}
         className="mx-auto grid w-max gap-x-1 gap-y-1.5"
         style={{ gridTemplateColumns: `1.5rem repeat(${cols}, minmax(1.75rem, 2.25rem)) 1.5rem` }}
       >
@@ -122,6 +162,15 @@ export function SeatMap({ seats, cols, prices, views, flagged, onToggle }: SeatM
                 {first.rowLabel}
               </div>
               {row.map((seat) => {
+                if (readOnly) {
+                  return (
+                    <StaticSeat
+                      key={seat.seatId}
+                      seat={seat}
+                      label={`Row ${seat.rowLabel}, seat ${seat.number}, ${CATEGORY_LABEL[seat.category]}`}
+                    />
+                  );
+                }
                 const view = views[seat.seatId] ?? 'available';
                 const isFlagged = flagged.has(seat.seatId);
                 return (
