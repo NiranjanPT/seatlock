@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { fetchMe } from '../api/authApi';
-import { toProblem } from '../api/problem';
+import { QueryError } from '../components/QueryError';
 import { PageHeading, Skeleton } from '../components/ui';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' });
@@ -19,7 +19,7 @@ export function ProfilePage() {
             <Skeleton className="h-5 w-1/3" />
           </div>
         )}
-        {me.isError && <ProfileError error={me.error} />}
+        {me.isError && <QueryError error={me.error} onRetry={() => void me.refetch()} />}
         {me.data && (
           <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-3 text-sm">
             <dt className="font-medium text-slate-500">Name</dt>
@@ -34,16 +34,5 @@ export function ProfilePage() {
         )}
       </div>
     </section>
-  );
-}
-
-function ProfileError({ error }: { error: unknown }) {
-  const problem = toProblem(error);
-  return (
-    <div role="alert" className="text-sm text-red-800">
-      <p className="font-semibold">{problem.title}</p>
-      <p>{problem.detail}</p>
-      {problem.correlationId && <p className="mt-2 text-xs">Ref: {problem.correlationId}</p>}
-    </div>
   );
 }

@@ -1,4 +1,4 @@
-import { Outlet } from 'react-router';
+import { Outlet, ScrollRestoration } from 'react-router';
 import { Navbar } from './Navbar';
 
 export function Layout() {
@@ -14,6 +14,8 @@ export function Layout() {
       <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
         <Outlet />
       </main>
+      {/* New pages start at the top; Back/Forward restore the scroll position they had */}
+      <ScrollRestoration />
       <footer className="border-t border-slate-200 py-6 text-center text-xs text-slate-500">
         SeatLock: real-time seat booking
       </footer>
