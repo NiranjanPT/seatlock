@@ -4,6 +4,7 @@ import { NavLink, Outlet } from 'react-router';
 const SECTIONS = [
   { to: '/admin', label: 'Overview', end: true },
   { to: '/admin/theatres', label: 'Theatres', end: false },
+  { to: '/admin/movies', label: 'Movies', end: false },
 ] as const;
 
 const tabClass = ({ isActive }: { isActive: boolean }) =>

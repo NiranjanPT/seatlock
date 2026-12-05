@@ -49,6 +49,20 @@ const adminRoutes: RouteObject[] = [
           Component: (await import('./pages/admin/layout/LayoutBuilderPage')).LayoutBuilderPage,
         }),
       },
+      {
+        path: 'movies',
+        lazy: async () => ({
+          Component: (await import('./pages/admin/movies/MoviesAdminPage')).MoviesAdminPage,
+        }),
+      },
+      {
+        path: 'movies/new',
+        lazy: async () => ({ Component: (await import('./pages/admin/movies/MovieNewPage')).MovieNewPage }),
+      },
+      {
+        path: 'movies/:movieId',
+        lazy: async () => ({ Component: (await import('./pages/admin/movies/MovieEditPage')).MovieEditPage }),
+      },
     ],
   },
 ];
