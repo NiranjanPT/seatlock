@@ -337,6 +337,27 @@ describe('countdown', () => {
   });
 });
 
+describe('expired but not yet swept', () => {
+  it('the holder’s seats are offered again within a second of expiry, before the sweeper runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse('2026-12-05T10:00:00Z') });
+    // 32 s: between two ticks of a 5 s re-check, so only a 1 s re-check passes
+    const expiresAt = new Date(Date.now() + 32_000).toISOString();
+    // The sweeper runs every 10 s: right after expiry the server still reports the seats HELD until expiresAt
+    await openSeatPage({
+      seats: () => seatMap({ A1: { status: 'HELD', heldUntil: expiresAt } }),
+      myHold: hold({ seatIds: ['A1'], amount: 150, expiresAt }),
+    });
+    expect(label('A1')).toMatch(/held by you$/);
+
+    act(() => {
+      vi.advanceTimersByTime(32_000);
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your hold expired');
+    await act(() => vi.advanceTimersByTimeAsync(1_100));
+    expect(label('A1')).toMatch(/available$/);
+  });
+});
+
 describe('when things fail', () => {
   it('a snapshot that keeps failing shows an error with a retry (after 3 attempts)', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -24,8 +24,12 @@ import {
 } from './seatLabels';
 import { SeatMap } from './SeatMap';
 
-/** How often HELD seats are re-checked against their heldUntil (an expired hold's seat is offered again). */
-const EXPIRY_RECHECK_MS = 5_000;
+/**
+ * How often HELD seats are re-checked against their heldUntil (an expired hold's seat is offered again). Every second,
+ * like the countdown: with 5 s the holder's own map lagged up to 5 s behind "Your hold expired" (found in the P10
+ * manual check). Cheap, because only seats whose view changes re-render (memoized).
+ */
+const EXPIRY_RECHECK_MS = 1_000;
 
 /**
  * The signed-in part of the seat page: the live map, the selection, and the user's hold with its countdown. One
