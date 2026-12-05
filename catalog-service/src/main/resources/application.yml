@@ -32,10 +32,10 @@ spring:
       # Flyway owns the schema; Hibernate only checks that the entities match it and fails startup if not.
       ddl-auto: validate
     properties:
-      hibernate:
-        # Lazy collections/associations (e.g. show prices) of up to 50 parents load in ONE query instead of one each:
-        # the standard cure for N+1 selects when listing shows.
-        default_batch_fetch_size: 50
+      # Lazy collections/associations (e.g. show prices) of up to 50 parents load in ONE query instead of one each:
+      # the standard cure for N+1 selects when listing shows. Map keys with dots or underscores go in [brackets], so
+      # Spring's binder passes them to Hibernate exactly as written.
+      "[hibernate.default_batch_fetch_size]": 50
   flyway:
     locations: classpath:db/migration
   data:

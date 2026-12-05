@@ -48,13 +48,14 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       # The outbox already holds the JSON text; it is sent as is
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Raw Kafka client settings. Keys with dots go in [brackets], so Spring's binder passes them on exactly as written.
       properties:
         # No duplicates from the producer's own retries (the outbox relay can still resend: at-least-once)
-        enable.idempotence: true
+        "[enable.idempotence]": true
         # Fail fast when Kafka is down instead of blocking the relay; the events simply wait in the outbox
-        max.block.ms: 5000
-        request.timeout.ms: 5000
-        delivery.timeout.ms: 10000
+        "[max.block.ms]": 5000
+        "[request.timeout.ms]": 5000
+        "[delivery.timeout.ms]": 10000
     admin:
       # Topics are created at startup (NewTopic beans); if Kafka is down then, startup goes on and the relay retries
       fail-fast: false

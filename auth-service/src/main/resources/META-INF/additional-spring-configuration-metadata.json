@@ -1,0 +1,10 @@
+{
+  "properties": [
+    {
+      "name": "seatlock.housekeeping.interval",
+      "type": "java.time.Duration",
+      "description": "How often expired refresh tokens are deleted (RefreshTokenHousekeeping). Read by @Scheduled, not by a @ConfigurationProperties class, so its metadata is declared here.",
+      "defaultValue": "1h"
+    }
+  ]
+}

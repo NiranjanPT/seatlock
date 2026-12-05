@@ -1,0 +1,10 @@
+{
+  "properties": [
+    {
+      "name": "seatlock.housekeeping.interval",
+      "type": "java.time.Duration",
+      "description": "How often expired idempotency keys and old published outbox events are deleted (HousekeepingScheduler). Read by @Scheduled, not by a @ConfigurationProperties class, so its metadata is declared here.",
+      "defaultValue": "1h"
+    }
+  ]
+}

@@ -158,7 +158,16 @@
                                 <artifactId>mapstruct-processor</artifactId>
                                 <version>${mapstruct.version}</version>
                             </path>
+                            <!-- Writes META-INF/spring-configuration-metadata.json for every @ConfigurationProperties
+                                 class (our seatlock.* settings, with their Javadoc as descriptions), so IDEs can
+                                 complete and check them in application.yml. Version from Boot's BOM (see below). -->
+                            <path>
+                                <groupId>org.springframework.boot</groupId>
+                                <artifactId>spring-boot-configuration-processor</artifactId>
+                            </path>
                         </annotationProcessorPaths>
+                        <!-- Processor paths without a <version> take it from dependencyManagement (Boot's BOM) -->
+                        <annotationProcessorPathsUseDepMgmt>true</annotationProcessorPathsUseDepMgmt>
                         <!-- Mappers declare @Mapper(componentModel = MappingConstants.ComponentModel.SPRING) explicitly,
                              so they become injectable Spring beans without a global, easy-to-miss compiler flag. -->
                     </configuration>

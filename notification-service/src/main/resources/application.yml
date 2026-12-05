@@ -25,8 +25,9 @@ spring:
     producer:
       # Only used to publish dead letters; serialisers are set in KafkaConfig
       acks: all
+      # Raw Kafka client settings: keys with dots go in [brackets], so Spring's binder passes them on exactly as written
       properties:
-        enable.idempotence: true
+        "[enable.idempotence]": true
     admin:
       # Topics are created at startup; if Kafka is down then, startup goes on and consumers retry
       fail-fast: false
@@ -41,10 +42,11 @@ spring:
     # them, come from SPRING_MAIL_USERNAME / SPRING_MAIL_PASSWORD (secrets, never in this file).
     host: ${MAIL_HOST:localhost}
     port: ${MAIL_PORT:1025}
+    # JavaMail settings (keys in [brackets], as above)
     properties:
-      mail.smtp.connectiontimeout: 5000
-      mail.smtp.timeout: 5000
-      mail.smtp.writetimeout: 5000
+      "[mail.smtp.connectiontimeout]": 5000
+      "[mail.smtp.timeout]": 5000
+      "[mail.smtp.writetimeout]": 5000
 
 seatlock:
   notification:
