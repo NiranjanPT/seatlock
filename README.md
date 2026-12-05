@@ -6,9 +6,10 @@ guarantees a seat can never be sold twice, even under heavy concurrent load.
 
 ## Backend complete (P0–P7)
 
-The five backend services are done, tested (about 640 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
-Mailpit) and operable. The React frontend has its shell and authentication (P8, [below](#frontend)); browsing,
-booking and the admin screens, CI/CD and deployment follow (P9+).
+The five backend services are done, tested (about 670 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
+Mailpit) and operable. The React frontend ([below](#frontend)) covers authentication, browsing, live seat selection,
+checkout and tickets, and the admin area that fills an empty system (P8–P11). Containers, CI/CD and deployment
+follow (P12+).
 
 ```
 client ──► gateway :8080  JWT check, rate limits (Redis), CORS, security headers, correlation ids, Swagger UI
@@ -204,10 +205,26 @@ make fe-build     # production bundle in frontend/dist
 - **Tickets:** `/bookings/:id` shows the ticket code and a QR code (`qrcode.react`); a pending payment is polled for
   up to 60 s. `/bookings` lists your bookings (paged, status badges) and cancels upcoming ones after a confirmation
   dialog; past the cut-off the server's rule is shown.
+- **Admin area (`/admin/**`, ADMIN only):** lazy-loaded, every page its own chunk, so users never download it.
+  - **Home:** the first-run checklist (theatre → screen + seat layout → movie + poster → show), ticked from
+    `/admin/overview`; quick stats once everything is set up.
+  - **Theatres and screens:** CRUD, with each screen's layout state.
+  - **Seat-layout builder:** rows × columns, a category per row, aisle columns, gap cells, keyboard-operable. The live
+    preview is the seat map itself in read-only mode, numbered exactly like the server does. Read-only once the
+    screen has shows.
+  - **Movies:** genre tags; the duration locks once the movie has shows. Posters are checked in the browser, then
+    PUT straight to S3/MinIO with a progress bar, then confirmed; replace and remove.
+  - **Shows:** date and time typed in IST and sent as UTC; price fields for exactly the layout's categories; the
+    overlap 409 names the show in the way.
+  - **Analytics (Recharts, its own chunk):** revenue per day and per movie, each with a data-table view, and occupancy
+    per show for an IST date range.
+  - Every write invalidates the catalog (and, for shows, booking) query keys, so the public pages show it at once.
 - **Data layer:** one `catalogApi.ts` with types mirroring the backend DTOs, TanStack Query keys under `['catalog']` (`bookingApi.ts` / `['booking']` likewise),
   minutes of `staleTime` for rarely changing data, and one error toast (with the correlation Ref) per failed query.
 - **Stack:** Tailwind CSS 4, React Router 8, TanStack Query 5, Zustand 5, Axios, React Hook Form + Zod,
-  @stomp/stompjs 7, qrcode.react 4.
+  @stomp/stompjs 7, qrcode.react 4, Recharts 3 (admin analytics only).
+- **Bundle:** the main chunk is 658.8 kB (206.4 kB gzip). The admin pages are small chunks of their own; Recharts
+  (422 kB) is only in the analytics chunk.
 - **Tooling notes:**
   - Versions are exact. TypeScript stays on 6.0 until typescript-eslint supports 7.
   - Node ≥ 24.15 (jsdom 31 needs it); the lock file is written by the npm that comes with it (11.21.3).
@@ -223,7 +240,8 @@ service's internal API:
 | `/api/v1/users/**` | auth | yes |
 | `/api/v1/shows/*/seats/**`, `/api/v1/shows/*/holds/**` (matched **before** catalog's `/api/v1/shows/**`) | booking | yes |
 | `/api/v1/bookings/**`, `/api/v1/analytics/**` | booking | yes |
-| `/api/v1/movies/**`, `/api/v1/theatres/**`, `/api/v1/shows/**`, `/api/v1/admin/**` | catalog | GET/HEAD: no; writes: yes |
+| `/api/v1/movies/**`, `/api/v1/theatres/**`, `/api/v1/shows/**` | catalog | GET/HEAD: no; writes: yes |
+| `/api/v1/admin/**` (admin-only reads, route `catalog-admin`) | catalog | yes, also for GET (catalog checks ADMIN) |
 | `/ws` (WebSocket upgrade) | booking | checked by booking at STOMP `CONNECT` |
 | `/api-docs/auth`, `/api-docs/catalog`, `/api-docs/booking` | the service's `/v3/api-docs` (only while `SPRINGDOC_ENABLED`) | no |
 | `/internal/**` | never routed | 404 |
@@ -283,10 +301,24 @@ Without the header, a cookie is ignored. That and `SameSite=Strict` make the coo
 - **Admin (ADMIN token)** creates movies, theatres, screens and shows on the same paths with `POST`/`PUT`/`DELETE`.
   `PUT /api/v1/theatres/{t}/screens/{s}/layout` builds a seat map from rows, columns, a category per row, aisles
   and gaps.
+  - **Admin-only reads** (never cached; the gateway wants a token even for these GETs):
+    `GET /api/v1/admin/overview` (counts for the first-run checklist: theatres, screens with a layout, movies with a
+    poster, shows, upcoming shows) and `GET /api/v1/admin/shows?movieId=&theatreId=&screenId=&from=&to=&page=&size=`
+    (every show, past ones included, with movie/theatre/screen names; `from`/`to` are inclusive IST dates). The UI
+    asks `?screenId=…&size=1` / `?movieId=…&size=1` to know whether a layout or a duration is locked.
+  - **Locks, all 409:** a movie's duration once it has shows (`duration-locked`), a screen's layout once it has shows
+    (`layout-locked`), a show's movie and screen (`show-locked`), a started show (`show-started`), deleting anything
+    still referenced (`resource-in-use`). Past shows count.
+  - **`409 show-overlap`** carries the show in the way:
+    `"conflictingShow": {"id": "…", "movieTitle": "…", "startTime": "…Z", "endTime": "…Z"}` (absent only when the
+    database's exclusion constraint caught a concurrent scheduling).
 - **Posters** go straight from the browser to S3/MinIO: request a presigned upload URL, `PUT` the image, confirm
   the key. `GET /api/v1/movies/{id}/poster` redirects to a short-lived download URL. The browser's `PUT` is a
   cross-origin request, so the S3 API needs CORS for the app's origin: locally `MINIO_CORS_ALLOW_ORIGIN` in `.env`
   (default `http://localhost:5173,http://localhost:4173`; MinIO's own default would allow any site).
+  `DELETE /api/v1/movies/{id}/poster` removes it; the object is deleted after commit. `posterUrl` is
+  `/api/v1/movies/{id}/poster?v=<object id>`, so a replaced poster gets a new URL and browsers do not show the old
+  one from their 5-minute cached redirect.
 - Reads are cached in Redis as JSON, and admin writes evict the affected entries.
 
 ## Booking
@@ -319,8 +351,12 @@ Every booking endpoint needs an access token.
 - `GET /api/v1/bookings/me?page=&size=` lists your bookings, newest first. `GET /api/v1/bookings/{id}` returns one
   booking to its owner or an ADMIN. `POST /api/v1/bookings/{id}/cancel` works until 2 h before the show; the seats go
   back on sale and the amount is refunded.
-- **Admin analytics** (`/api/v1/analytics/…`, ADMIN): `revenue/daily?from=&to=`, `revenue/movies?from=&to=`,
-  `occupancy?showId=`.
+- **Admin analytics** (`/api/v1/analytics/…`, ADMIN; dates are inclusive Asia/Kolkata days, at most 366):
+  `revenue/daily?from=&to=` and `revenue/movies?from=&to=` (confirmed bookings, by confirmation day),
+  `occupancy?from=&to=&limit=` (shows *starting* in the period) or `occupancy?showId=`. Without `from`/`to`,
+  occupancy lists the latest `limit` shows (default 50, at most 200), as before P11. A show's title and start time
+  come from `show_snapshots`, upserted whenever booking fetches the show from catalog (seat map, hold, checkout), so
+  shows with holds or views but no booking are listed too.
 - **How it works:**
   - Checkout is an **orchestrated saga** of local transactions: begin → charge (outside any transaction) → confirm or
     compensate.

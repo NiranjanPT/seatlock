@@ -131,6 +131,36 @@ Content-Type: application/json
   }
 }
 
+### 1.10 The same time again on the same screen: 409 show-overlap, naming the show in the way:
+#      {"type": "urn:seatlock:problem:show-overlap", ..., "conflictingShow":
+#       {"id": "…", "movieTitle": "…", "startTime": "2026-12-12T13:30:00Z", "endTime": "2026-12-12T15:42:00Z"}}
+POST {{baseUrl}}/api/v1/shows
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+Content-Type: application/json
+
+{
+  "movieId": "{{movie.response.body.$.id}}",
+  "screenId": "{{screen.response.body.$.id}}",
+  "startTime": "2026-12-12T14:00:00Z",
+  "prices": { "SILVER": 180.00, "GOLD": 250.00, "RECLINER": 450.00 }
+}
+
+### 1.11 Admin overview: the counts the admin UI's first-run checklist is ticked from (ADMIN; the gateway wants a
+#      token even for GET /api/v1/admin/**)
+GET {{baseUrl}}/api/v1/admin/overview
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+
+### 1.12 Every show, past ones included, with names. Filters (all optional): movieId, theatreId, screenId,
+#      from/to (inclusive dates in Asia/Kolkata), page, size (<= 100). size=1 + totalElements answers "is this
+#      screen's layout / this movie's duration locked?"
+GET {{baseUrl}}/api/v1/admin/shows?screenId={{screen.response.body.$.id}}&from=2026-12-01&size=20
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+
+### 1.13 Remove the movie's poster (204; 404 if it has none). The object is deleted after the commit. Re-run
+#      1.6-1.8 to upload a new one: posterUrl gets a new ?v=, so browsers fetch the new image at once.
+DELETE {{baseUrl}}/api/v1/movies/{{movie.response.body.$.id}}/poster
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+
 ###############################################################################################################
 # 2. USER FLOW
 ###############################################################################################################
@@ -237,7 +267,12 @@ Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
 GET {{baseUrl}}/api/v1/analytics/revenue/movies?from=2026-12-01&to=2026-12-31
 Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
 
-### 3.3 Occupancy % per show (or one show with ?showId=)
+### 3.3 Occupancy % per show starting in the period (inclusive Asia/Kolkata days, <= 366; limit <= 200). Without
+#     from/to: the latest `limit` shows. Title and start time come from booking's show_snapshots.
+GET {{baseUrl}}/api/v1/analytics/occupancy?from=2026-12-01&to=2026-12-31&limit=200
+Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
+
+### 3.4 Occupancy of one show
 GET {{baseUrl}}/api/v1/analytics/occupancy?showId={{show.response.body.$.id}}
 Authorization: Bearer {{adminLogin.response.body.$.accessToken}}
 

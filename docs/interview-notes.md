@@ -1959,3 +1959,174 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 - **P13 (CI):** tune Vitest for the Jenkins agent (`maxWorkers`, a slightly higher `testTimeout`) against cold-start
   timeouts of a file's first test.
 - **P18:** the two-browser script (hold/pay/decline/drop/expiry) is the core of the real E2E suite.
+
+## P11 – Admin UI
+
+### Why, for interviews
+
+**The admin area is the only way data gets in (decision 10)**
+- No environment has seed or demo data, local included: a fresh system holds only the bootstrap admin. Demo data in
+  a database tends to leak into "real" environments, hides empty-state bugs, and makes tests depend on rows nobody
+  remembers creating. Every test, smoke run and Playwright journey creates its own data through the API and deletes
+  it again.
+- That makes the empty state the *first* state every environment is in, so the admin home is a **first-run
+  checklist** in dependency order: theatre → screen + seat layout → movie + poster → show. Each step needs the one
+  before it (a show needs a screen with a layout and a movie). The steps are ticked from real counts
+  (`GET /api/v1/admin/overview`), never from local flags, and each links to its form.
+- Admin reads are **not cached**: after "Create theatre" the admin must see the tick at once, and admins are few.
+
+**Lazy-loaded admin area (route-level code splitting)**
+- Every `/admin/**` route uses React Router's `lazy: () => import(...)`, so each admin page is its own chunk, fetched
+  the first time an admin opens it. Users never download admin code, and admins only download the pages they open.
+- Recharts is imported by the analytics page only, so the 422 kB chart library lives in that chunk alone. The main
+  chunk stayed at 658.8 kB (P10: 647 kB). The +12 kB is library code shared with the login page (react-hook-form and
+  zod features the admin forms use), not admin pages: I checked the built file for admin-only strings.
+- The route guard still runs first: lazy loading is about bytes, not security. A USER who opens `/admin` gets
+  "Access denied"; the API refuses them anyway (gateway token check, then catalog's `hasRole('ADMIN')`).
+
+**Seat-layout builder: aisles, gaps, categories**
+- The API describes a screen as a grid (rows × cols, up to 26 × 50), **one category per row** (SILVER / GOLD /
+  RECLINER), **aisle columns** (empty in every row) and **gap cells** (single empty cells). Rows are lettered by grid
+  row (A = front), and seat numbers count real seats left to right, skipping aisles and gaps, so A1…A12 stay
+  contiguous across an aisle.
+- `layoutModel.ts` is a **pure TypeScript copy of catalog's `SeatLayoutBuilder`**, so the live preview is built by the
+  same rules as the server. Its unit test uses the backend IT's own fixture, and the Playwright journey compared all
+  27 preview cells with the layout the server stored: identical.
+- `fromLayout()` rebuilds aisles, gaps and categories from a saved layout (the API returns only seats), with a
+  round-trip test.
+- **The preview reuses the P10 seat map** in a new read-only mode (labelled cells instead of buttons,
+  `aria-readonly`). The editor itself is one Tab stop with arrow keys (up to 1,300 cells), and the size fields apply
+  on blur/Enter: typing "12" over "10" must not shrink the grid to 1 column on the way and drop its aisles.
+
+**Why the layout and the duration lock once shows exist**
+- **Layout:** booking keys seats, holds and tickets by seat id (`A7`). Changing the layout under a show would orphan
+  them, or give a sold seat id to a different chair. So catalog answers 409 `layout-locked` once the screen has any
+  show, and the builder turns read-only with that reason. For a new layout, add a screen.
+- **Duration:** each show stores its end time (start + duration), and the database's exclusion constraint prevents
+  overlapping shows on that stored range. A new duration would make every existing end time wrong, so the duration is
+  read-only with the reason, and a 409 `duration-locked` lands on the field.
+- **Past shows count too:** they are history that bookings and analytics refer to.
+- The UI knows a lock *before* the admin tries: `GET /api/v1/admin/shows?screenId=…&size=1` (and `movieId`) returns
+  `totalElements`. The 409 is still handled, because a show can be added in another tab meanwhile.
+
+**Posters: browser → S3/MinIO directly**
+- **Three steps:**
+  1. Catalog presigns a PUT for exactly the chosen content type (10 minutes).
+  2. The browser PUTs the file **straight to object storage**.
+  3. Catalog confirms: HEAD on the object to check its type, its size (≤ 5 MB) and that it belongs to this movie.
+- **Why direct:** a 5 MB image never passes through the gateway (1 MB body limit) or a service's memory.
+- **A plain XMLHttpRequest, not the app's axios instance:** its interceptors would add our `Authorization` and
+  correlation headers, and storage neither wants our token nor accepts headers that were not signed. XHR also reports
+  upload progress (`upload.onprogress`), which `fetch` cannot yet. The browser checks type, size and preview first, so
+  most mistakes never cost a request.
+- **CORS:** the PUT goes cross-origin, from `localhost:5173` to `localhost:9002`, with a non-simple `Content-Type`, so
+  the browser sends a preflight. MinIO's CORS is server-wide (`MINIO_API_CORS_ALLOW_ORIGIN`), and its default was
+  `*` *with* credentials: any website could make browsers talk to it. Compose now allows only the SPA's origins.
+  Checked with curl (another origin gets no `Access-Control-Allow-Origin`) and in the browser journey (`PUT` 200,
+  ACAO `http://localhost:5173`, no `Authorization` header). On AWS, the bucket gets the same rule (Terraform, P16).
+- **Versioned poster URLs:** `posterUrl` is `/api/v1/movies/{id}/poster?v=<object id>`. The redirect to a presigned
+  GET is browser-cached for 5 minutes, so without a new URL a replaced poster would keep showing. The redirect
+  ignores `v`; the JSON shape is unchanged, so no cache-name bump (decision 9).
+- **Delete after commit:** removing or replacing a poster deletes the old object in an `afterCommit` hook. If the
+  transaction rolls back, the movie still points at an object that exists.
+
+**IST scheduling: local time → UTC**
+- The API stores `Instant`s (UTC). Admins type what the cinema means, a date and a time in IST, and the browser's
+  own zone must not matter (the journey ran the browser in London).
+- `zonedTime.ts` converts with `Intl` instead of a hard-coded +05:30, asking for the offset at the instant itself (two
+  passes, which settles a DST change). That is correct for any `CINEMA_TIME_ZONE`.
+- Tests pin the edge: 00:30 IST is 19:00 UTC **the day before**.
+- The form shows the exact instant it will send and the end time, before saving.
+- The admin show list filters by inclusive IST dates, which catalog turns into `[from 00:00, to + 1 day 00:00)` in
+  the cinema zone, so a 00:30 IST show belongs to its IST date.
+
+**The overlap 409 names the show in the way**
+- A bare "times overlap" makes the admin hunt. The 409 now carries
+  `conflictingShow {id, movieTitle, startTime, endTime}` from the same query that detected the overlap, and the UI
+  says "Audi 1 already has Orbit Nine on Sun 6 Dec, 6:00 pm – 8:05 pm (IST)".
+- When only the database's exclusion constraint caught the overlap (two schedulings racing), the service does not
+  know which show won, so that problem stays plain. Honest beats a guessed answer.
+
+**Occupancy for a date range, and `show_snapshots`**
+- Revenue is bucketed by the day a booking was confirmed. Occupancy belongs to a show, so it is filtered by the
+  show's *start* time.
+- But booking only knew a show's start time from its bookings: a show with holds or seat-map views and no booking had
+  none, and would vanish from a ranged query. V4 adds `show_snapshots(show_id, movie_title, start_time)`.
+- **The upsert:** it runs wherever booking already gets `ShowSeatingInfo` from catalog (seat map, hold, checkout), so
+  there is no extra call:
+  ```sql
+  INSERT … ON CONFLICT (show_id) DO UPDATE SET …
+   WHERE show_snapshots.movie_title IS DISTINCT FROM EXCLUDED.movie_title
+      OR show_snapshots.start_time  IS DISTINCT FROM EXCLUDED.start_time
+  ```
+  It writes only when something changed: no new row version per seat-map load (a test checks that `updated_at`
+  stays the same).
+- **A rescheduled show self-heals** the next time anyone opens its seat map; a test reschedules the show in the
+  catalog stub and sees the range filter follow. Bookings keep their own immutable snapshot, because a ticket must
+  show what was sold.
+- **Best effort:** a failed snapshot write is logged and swallowed; analytics must never break a checkout.
+- **Remaining staleness window, said out loud:** after a reschedule, occupancy shows the old time until the next
+  seat-map load, plus up to `CATALOG_CACHE_TTL` (60 s) of booking's cached catalog answer. A show nobody opens again
+  stays stale. The real fix is the stretch show-change event over Kafka.
+- Without `from`/`to`, the endpoint keeps its "latest N" behaviour, so existing clients see no change.
+
+**Cache invalidation after admin writes**
+- Admin query keys live under `catalogKeys.all`, so one `invalidateQueries(['catalog'])` after any write refreshes the
+  admin tables (active queries refetch now) and marks every public page stale (they refetch when shown). Show writes
+  also invalidate `['booking']` (seat maps, holds).
+- Coarse on purpose: writes are rare, and a missed key shows stale data, which is worse than a few refetches.
+- A test proves it on the public side: load `/`, create a theatre in the admin area, go back to `/`, and the movies
+  query (60 s `staleTime`) refetches instead of serving its cache.
+- Server side, catalog evicts its Redis caches after commit, so that refetch sees the new data.
+
+**Charts that stay accessible**
+- One measure per chart, one series per chart. Bookings go in the tooltip and table instead of a second y-axis, because
+  dual axes invite false comparisons. The brand colour was checked against the white surface (contrast 3:1+, inside
+  the lightness band).
+- Each chart is a `<figure>`: caption, a one-line summary for everyone ("₹1,550.00 from 2 confirmed bookings over 7
+  days; best day …"), and a "Show data table" disclosure with a real `<table>`.
+- Indian compact rupees on the axis (`₹1.5L`); exact `₹1,550.00` in text.
+
+### Likely questions (short model answers)
+1. **"Why lazy-load the admin area?"** Most visitors are users. Route-level `lazy()` keeps admin pages and the 422 kB
+   chart library out of the bundle they download. Security still comes from the guard and the API, never from
+   hiding code.
+2. **"Why does the browser upload straight to S3 instead of through your API?"** It saves bandwidth and memory, and
+   the 1 MB gateway limit stays. The presigned URL is short-lived and signed for one key and one Content-Type, and
+   catalog verifies the object before using it. The cost is CORS on the bucket, restricted to our origin.
+3. **"How do you stop a cached old poster after a replace?"** The URL carries the object id (`?v=`), so a new poster
+   is a new URL. The old object is deleted only after the database commit.
+4. **"An admin in London schedules a 7 pm show. What gets stored?"** 7 pm in the cinema's zone (IST), as a UTC
+   instant: 13:30Z. The conversion asks `Intl` for the zone's offset at that instant; the browser's zone is never used.
+5. **"Why can't the admin change a layout or a duration once shows exist?"** Bookings reference seat ids, and the
+   no-overlap constraint uses each show's stored end time. Changing either would silently break sold tickets or the
+   overlap guarantee. The UI shows the lock and its reason before the 409.
+6. **"How does occupancy find a show's start time when nobody booked it?"** booking now keeps a snapshot of title and
+   start time, upserted whenever it fetches the show from catalog, and written only when something changed.
+   Reschedules heal on the next seat-map load. The known window is said out loud, and the proper fix is an event.
+
+### Gotchas
+- **MapStruct picks up any `String → String` method** in a mapper interface as a converter for every String field.
+  A `posterVersion(String)` helper silently ran on `description`. Keep such helpers inline or outside the mapper.
+- **Adding `JpaSpecificationExecutor`** made `verify(shows).delete(any())` ambiguous (`delete(T)` vs
+  `delete(Specification)`). Use `any(Show.class)`.
+- **jsdom's XHR enforces CORS**, like a browser. An MSW mock of the storage PUT needs `Access-Control-Allow-*`
+  headers, or it looks like a network error. That is realistic, not a test nuisance.
+- **user-event's `upload` honours `accept`**: a wrong-type file never reaches the page. Use `fireEvent.change` to
+  test the page's own type check, and not in the same test as `user.upload` (it replaces `files` with a plain array).
+- **React Compiler lint and RHF:** `watch()` cannot be memoized (`incompatible-library`); `useWatch` can.
+- **A form whose schema depends on loaded data** (prices per layout category, "start in the future" on the server
+  clock): the resolver builds the schema when it validates, from a ref, instead of the form being remounted.
+- **Playwright `getByLabel('Genres')` is a case-insensitive substring match:** it also matched the "Selected genres"
+  list. Use `exact: true`.
+- **The analytics test file's first test timed out under load:** the lazy route compiles Recharts inside the first
+  `findBy` wait. The test file now loads the module in `beforeAll`.
+
+### Follow-ups
+- **P12:** `MINIO_CORS_ALLOW_ORIGIN` must include the nginx origin. The CSP needs `connect-src` (the PUT) and
+  `img-src` (the 302 target, plus `blob:` for the preview) to include the S3 public endpoint, and `S3_PUBLIC_ENDPOINT`
+  must be set.
+- **P14 / P16:** MinIO CORS Helm values; an S3 bucket CORS rule (`aws_s3_bucket_cors_configuration`) plus a
+  lifecycle rule for unconfirmed uploads.
+- **P18:** the P11 journey (admin builds everything → user books → analytics) from an empty system is the backbone of
+  the real E2E suite.
