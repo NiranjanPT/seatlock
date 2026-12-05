@@ -21,7 +21,28 @@ export const ProblemType = {
   idempotencyKeyReused: 'urn:seatlock:problem:idempotency-key-reused',
   cancellationClosed: 'urn:seatlock:problem:cancellation-closed',
   bookingNotCancellable: 'urn:seatlock:problem:booking-not-cancellable',
+  // catalog-service admin writes
+  notFound: 'urn:seatlock:problem:not-found',
+  resourceInUse: 'urn:seatlock:problem:resource-in-use',
+  duplicateScreen: 'urn:seatlock:problem:duplicate-screen',
+  layoutLocked: 'urn:seatlock:problem:layout-locked',
+  invalidLayout: 'urn:seatlock:problem:invalid-layout',
+  durationLocked: 'urn:seatlock:problem:duration-locked',
+  invalidPoster: 'urn:seatlock:problem:invalid-poster',
+  showOverlap: 'urn:seatlock:problem:show-overlap',
+  showLocked: 'urn:seatlock:problem:show-locked',
+  missingPrices: 'urn:seatlock:problem:missing-prices',
+  screenWithoutLayout: 'urn:seatlock:problem:screen-without-layout',
+  concurrentUpdate: 'urn:seatlock:problem:concurrent-update',
 } as const;
+
+/** 409 show-overlap: the show that is in the way (absent when only the database constraint caught the overlap). */
+export interface ConflictingShow {
+  id: string;
+  movieTitle: string;
+  startTime: string;
+  endTime: string;
+}
 
 export const CORRELATION_HEADER = 'X-Correlation-Id';
 
@@ -42,6 +63,8 @@ export interface ApiProblem {
   seatIds?: string[];
   /** Checkout failures: the booking that was created and failed */
   bookingId?: string;
+  /** 409 show-overlap */
+  conflictingShow?: ConflictingShow;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -60,6 +83,15 @@ function asStringArray(value: unknown): string[] | undefined {
 function asSeconds(value: unknown): number | undefined {
   const seconds = typeof value === 'string' ? Number(value) : NaN;
   return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : undefined;
+}
+
+function asConflictingShow(value: unknown): ConflictingShow | undefined {
+  const record = asRecord(value);
+  const id = asString(record?.id);
+  const movieTitle = asString(record?.movieTitle);
+  const startTime = asString(record?.startTime);
+  const endTime = asString(record?.endTime);
+  return id && movieTitle && startTime && endTime ? { id, movieTitle, startTime, endTime } : undefined;
 }
 
 function asErrors(value: unknown): Record<string, string> | undefined {
@@ -106,5 +138,6 @@ export function toProblem(error: unknown): ApiProblem {
     retryAfterSeconds: asSeconds(headers['retry-after']),
     seatIds: asStringArray(body?.seatIds),
     bookingId: asString(body?.bookingId),
+    conflictingShow: asConflictingShow(body?.conflictingShow),
   };
 }

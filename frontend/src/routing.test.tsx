@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { useAuthStore } from './auth/authStore';
 import { renderApp, withoutSessionCookie, withSessionCookie } from './test/render';
+import { overviewHandler } from './test/admin';
 import { server } from './test/server';
 import { makeAccessToken, tokenResponse } from './test/tokens';
 
@@ -27,6 +28,7 @@ describe('route guards', () => {
 
   it('RequireRole(ADMIN) lets an ADMIN in', async () => {
     withSessionCookie({ role: 'ADMIN', name: 'Admin' });
+    server.use(overviewHandler());
 
     renderApp('/admin');
 

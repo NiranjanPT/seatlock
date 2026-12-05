@@ -75,4 +75,20 @@ describe('toProblem', () => {
     expect(odd.retryAfterSeconds).toBeUndefined();
     expect(odd.seatIds).toBeUndefined();
   });
+
+  it('reads the show in the way from a show-overlap 409, and ignores an incomplete one', () => {
+    const conflictingShow = {
+      id: 's-1',
+      movieTitle: 'Orbit Nine',
+      startTime: '2026-12-06T08:30:00Z',
+      endTime: '2026-12-06T10:40:00Z',
+    };
+    expect(
+      toProblem(axiosError(409, { type: 'urn:seatlock:problem:show-overlap', conflictingShow }))
+        .conflictingShow,
+    ).toEqual(conflictingShow);
+    expect(
+      toProblem(axiosError(409, { conflictingShow: { ...conflictingShow, endTime: 5 } })).conflictingShow,
+    ).toBeUndefined();
+  });
 });
