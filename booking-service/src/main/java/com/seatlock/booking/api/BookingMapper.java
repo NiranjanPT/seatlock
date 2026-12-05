@@ -7,13 +7,15 @@ import com.seatlock.booking.domain.Booking;
 import com.seatlock.booking.domain.SeatHold;
 import com.seatlock.booking.domain.ShowSeat;
 import com.seatlock.common.events.BookingEvent;
+import org.mapstruct.InjectionStrategy;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingConstants;
 import org.mapstruct.ReportingPolicy;
 
 /** Entity → response DTO mapping (MapStruct generates the implementation at compile time). */
-@Mapper(componentModel = MappingConstants.ComponentModel.SPRING, unmappedTargetPolicy = ReportingPolicy.ERROR)
+@Mapper(componentModel = MappingConstants.ComponentModel.SPRING, injectionStrategy = InjectionStrategy.CONSTRUCTOR,
+        unmappedTargetPolicy = ReportingPolicy.ERROR)
 public interface BookingMapper {
 
     @Mapping(target = "holdId", source = "id")

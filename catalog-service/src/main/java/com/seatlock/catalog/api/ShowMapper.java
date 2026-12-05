@@ -14,14 +14,21 @@ import com.seatlock.common.catalog.ShowSeatingInfo;
 import java.math.BigDecimal;
 import java.util.EnumMap;
 import java.util.Map;
+import org.mapstruct.InjectionStrategy;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingConstants;
 import org.mapstruct.ReportingPolicy;
 
-/** Shows, seat layouts and seats → DTOs. Reuses {@link MovieMapper} and {@link TheatreMapper} for nested objects. */
-@Mapper(componentModel = MappingConstants.ComponentModel.SPRING, unmappedTargetPolicy = ReportingPolicy.ERROR,
-        uses = {MovieMapper.class, TheatreMapper.class})
+/**
+ * Shows, seat layouts and seats → DTOs. Reuses {@link MovieMapper} and {@link TheatreMapper} for nested objects.
+ *
+ * <p>{@code injectionStrategy = CONSTRUCTOR} (on every mapper): the generated {@code ShowMapperImpl} receives those two
+ * mappers through its constructor into final fields, like every other bean here, instead of {@code @Autowired} fields
+ * (immutable, and constructible without Spring).
+ */
+@Mapper(componentModel = MappingConstants.ComponentModel.SPRING, injectionStrategy = InjectionStrategy.CONSTRUCTOR,
+        unmappedTargetPolicy = ReportingPolicy.ERROR, uses = {MovieMapper.class, TheatreMapper.class})
 public interface ShowMapper {
 
     /** {@code seatId} comes from {@link Seat#getSeatId()}, e.g. "A7". */

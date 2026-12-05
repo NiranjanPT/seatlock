@@ -6,13 +6,15 @@ import com.seatlock.catalog.api.dto.TheatreResponse;
 import com.seatlock.catalog.domain.Screen;
 import com.seatlock.catalog.domain.Theatre;
 import java.util.List;
+import org.mapstruct.InjectionStrategy;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingConstants;
 import org.mapstruct.ReportingPolicy;
 
 /** Theatre and screen entities → DTOs. */
-@Mapper(componentModel = MappingConstants.ComponentModel.SPRING, unmappedTargetPolicy = ReportingPolicy.ERROR)
+@Mapper(componentModel = MappingConstants.ComponentModel.SPRING, injectionStrategy = InjectionStrategy.CONSTRUCTOR,
+        unmappedTargetPolicy = ReportingPolicy.ERROR)
 public interface TheatreMapper {
 
     TheatreResponse toResponse(Theatre theatre);
