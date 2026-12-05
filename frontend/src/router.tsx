@@ -63,6 +63,20 @@ const adminRoutes: RouteObject[] = [
         path: 'movies/:movieId',
         lazy: async () => ({ Component: (await import('./pages/admin/movies/MovieEditPage')).MovieEditPage }),
       },
+      {
+        path: 'shows',
+        lazy: async () => ({
+          Component: (await import('./pages/admin/shows/ShowsAdminPage')).ShowsAdminPage,
+        }),
+      },
+      {
+        path: 'shows/new',
+        lazy: async () => ({ Component: (await import('./pages/admin/shows/ShowNewPage')).ShowNewPage }),
+      },
+      {
+        path: 'shows/:showId',
+        lazy: async () => ({ Component: (await import('./pages/admin/shows/ShowEditPage')).ShowEditPage }),
+      },
     ],
   },
 ];
