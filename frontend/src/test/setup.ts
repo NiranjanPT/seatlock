@@ -16,6 +16,7 @@ afterEach(() => {
   server.resetHandlers();
   useAuthStore.setState({ status: 'loading', accessToken: null, expiresAt: null, user: null });
   useToastStore.setState({ toasts: [] });
+  sessionStorage.clear();
 });
 
 afterAll(() => server.close());

@@ -2,6 +2,7 @@ import type { RouteObject } from 'react-router';
 import { RequireAuth, RequireRole } from './auth/guards';
 import { Layout } from './components/Layout';
 import { AdminHomePage } from './pages/AdminHomePage';
+import { CheckoutPage } from './pages/checkout/CheckoutPage';
 import { LoginPage } from './pages/LoginPage';
 import { MovieDetailsPage } from './pages/movie/MovieDetailsPage';
 import { MoviesPage } from './pages/movies/MoviesPage';
@@ -32,6 +33,7 @@ export const routes: RouteObject[] = [
             children: [
               { path: 'profile', element: <ProfilePage /> },
               { path: 'bookings', element: <MyBookingsPage /> },
+              { path: 'shows/:showId/checkout', element: <CheckoutPage /> },
               {
                 element: <RequireRole role="ADMIN" />,
                 children: [{ path: 'admin', element: <AdminHomePage /> }],
