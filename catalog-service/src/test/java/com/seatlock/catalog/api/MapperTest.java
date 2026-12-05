@@ -79,11 +79,12 @@ class MapperTest {
     }
 
     @Test
-    void posterUrlIsTheStableRedirectPathNotTheStorageKey() {
-        movie.setPosterKey("movies/" + movie.getId() + "/abc.png");
+    void posterUrlIsTheStableRedirectPathVersionedByThePosterObject() {
+        movie.setPosterKey("movies/" + movie.getId() + "/0193c6a2-7f7e-7a3b-9c1d-2e5f6a7b8c9d.png");
 
-        assertThat(movieMapper.toResponse(movie).posterUrl()).isEqualTo("/api/v1/movies/" + movie.getId() + "/poster");
-        assertThat(movieMapper.toSummary(movie).posterUrl()).isEqualTo("/api/v1/movies/" + movie.getId() + "/poster");
+        String expected = "/api/v1/movies/" + movie.getId() + "/poster?v=0193c6a2-7f7e-7a3b-9c1d-2e5f6a7b8c9d";
+        assertThat(movieMapper.toResponse(movie).posterUrl()).isEqualTo(expected);
+        assertThat(movieMapper.toSummary(movie).posterUrl()).isEqualTo(expected);
     }
 
     @Test

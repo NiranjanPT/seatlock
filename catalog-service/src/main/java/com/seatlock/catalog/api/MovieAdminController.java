@@ -66,6 +66,14 @@ public class MovieAdminController {
         return posters.confirm(id, request.key());
     }
 
+    @DeleteMapping("/{id}/poster")
+    @Operation(summary = "Remove the movie's poster",
+            description = "The movie shows the placeholder again; the object is deleted after commit. 404 if none.")
+    public ResponseEntity<Void> removePoster(@PathVariable UUID id) {
+        posters.remove(id);
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable UUID id) {
         movies.delete(id);

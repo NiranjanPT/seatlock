@@ -19,7 +19,7 @@ package com.seatlock.catalog.config;
  * movie create             |   all  |       |             |      |              |     all
  * movie update             |   all  |  id   |  (1)        |  all |  all         |     all
  * movie delete             |   all  |  id   |             |      |              |     all
- * poster confirm           |   all  |  id   |             |  all |              |
+ * poster confirm / remove  |   all  |  id   |             |  all |              |
  * theatre create / delete  |        |       |             |      |              |     all
  * theatre update           |   all  |       |    all      |  all |  all         |     all
  * screen rename            |        |       |    all      |  all |  all         |

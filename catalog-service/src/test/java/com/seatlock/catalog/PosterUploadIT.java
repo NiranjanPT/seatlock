@@ -83,16 +83,17 @@ class PosterUploadIT extends AbstractIntegrationTest {
         assertThat(upload.uploadUrl()).contains("X-Amz-Signature=");
         assertThat(put(upload, "image/png", PNG)).isEqualTo(200);
 
+        String posterUrl = posterUrlOf(movie.id(), upload.key());
         confirm(movie.id(), upload.key())
                 .expectStatus().isOk()
-                .expectBody().jsonPath("$.posterUrl").isEqualTo("/api/v1/movies/" + movie.id() + "/poster");
+                .expectBody().jsonPath("$.posterUrl").isEqualTo(posterUrl);
 
-        // Public: no token needed to see a poster
+        // Public: no token needed to see a poster; the ?v= version is ignored by the redirect
         client.get().uri("/api/v1/movies/{id}", movie.id()).exchange()
-                .expectBody().jsonPath("$.posterUrl").isEqualTo("/api/v1/movies/" + movie.id() + "/poster");
+                .expectBody().jsonPath("$.posterUrl").isEqualTo(posterUrl);
         HttpResponse<Void> redirect = http.send(
-                HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/movies/" + movie.id()
-                        + "/poster")).build(), HttpResponse.BodyHandlers.discarding());
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + posterUrl)).build(),
+                HttpResponse.BodyHandlers.discarding());
         assertThat(redirect.statusCode()).isEqualTo(302);
         String location = redirect.headers().firstValue("Location").orElseThrow();
         HttpResponse<byte[]> image = http.send(HttpRequest.newBuilder(URI.create(location)).build(),
@@ -110,11 +111,50 @@ class PosterUploadIT extends AbstractIntegrationTest {
 
         PosterUploadResponse second = uploadUrl(movie.id(), "image/webp");
         put(second, "image/webp", PNG);
-        confirm(movie.id(), second.key()).expectStatus().isOk();
+        confirm(movie.id(), second.key()).expectStatus().isOk()
+                // A new poster, a new URL: browsers do not show the old one from their cached redirect
+                .expectBody().jsonPath("$.posterUrl").isEqualTo(posterUrlOf(movie.id(), second.key()));
+        assertThat(posterUrlOf(movie.id(), second.key())).isNotEqualTo(posterUrlOf(movie.id(), first.key()));
 
         assertThat(s3.headObject(r -> r.bucket("posters").key(second.key())).contentType()).isEqualTo("image/webp");
         assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(first.key())))
                 .isInstanceOf(NoSuchKeyException.class);
+    }
+
+    @Test
+    void removingThePosterDeletesTheObjectAfterCommit() throws Exception {
+        MovieResponse movie = createMovie();
+        PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
+        put(upload, "image/png", PNG);
+        confirm(movie.id(), upload.key()).expectStatus().isOk();
+        // Cache the movie, so the test also proves the removal evicts it
+        client.get().uri("/api/v1/movies/{id}", movie.id()).exchange().expectStatus().isOk();
+
+        client.delete().uri("/api/v1/movies/{id}/poster", movie.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .exchange()
+                .expectStatus().isNoContent();
+
+        client.get().uri("/api/v1/movies/{id}", movie.id()).exchange()
+                .expectBody().jsonPath("$.posterUrl").isEmpty();
+        client.get().uri("/api/v1/movies/{id}/poster", movie.id()).exchange().expectStatus().isNotFound();
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(upload.key())))
+                .isInstanceOf(NoSuchKeyException.class);
+        // Nothing left to remove
+        client.delete().uri("/api/v1/movies/{id}/poster", movie.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                .exchange()
+                .expectStatus().isNotFound();
+    }
+
+    @Test
+    void removingAPosterNeedsTheAdminRole() {
+        UUID movieId = createMovie().id();
+        client.delete().uri("/api/v1/movies/{id}/poster", movieId).exchange().expectStatus().isUnauthorized();
+        client.delete().uri("/api/v1/movies/{id}/poster", movieId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(userToken()))
+                .exchange()
+                .expectStatus().isForbidden();
     }
 
     @Test
@@ -197,5 +237,11 @@ class PosterUploadIT extends AbstractIntegrationTest {
                 .body(new PosterUploadRequest("image/png"))
                 .exchange()
                 .expectStatus().isForbidden();
+    }
+
+    /** {@code /api/v1/movies/<id>/poster?v=<uuid of the key>} */
+    private static String posterUrlOf(UUID movieId, String key) {
+        String name = key.substring(key.lastIndexOf('/') + 1);
+        return "/api/v1/movies/" + movieId + "/poster?v=" + name.substring(0, name.lastIndexOf('.'));
     }
 }

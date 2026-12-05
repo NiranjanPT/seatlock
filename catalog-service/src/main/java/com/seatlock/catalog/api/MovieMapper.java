@@ -24,8 +24,22 @@ public interface MovieMapper {
     /**
      * A stable API path, not the storage URL: it redirects to a fresh presigned URL on each request, so this value can
      * be cached for as long as we like without ever expiring.
+     *
+     * <p>{@code ?v=} names the poster object (each upload gets a new random key). Browsers cache the redirect for a few
+     * minutes ({@code Cache-Control: private, max-age=300}); a new poster means a new URL, so pages show it at once
+     * instead of the old one for up to five minutes. The redirect endpoint ignores the parameter.
+     *
+     * <p>(Inline on purpose: a separate {@code String -> String} method here would be picked up by MapStruct as a
+     * converter for every String field.)
      */
     default String posterUrl(Movie movie) {
-        return movie.getPosterKey() == null ? null : "/api/v1/movies/" + movie.getId() + "/poster";
+        String key = movie.getPosterKey();
+        if (key == null) {
+            return null;
+        }
+        // movies/<movieId>/<uuid>.jpg -> <uuid>
+        String name = key.substring(key.lastIndexOf('/') + 1);
+        int dot = name.lastIndexOf('.');
+        return "/api/v1/movies/" + movie.getId() + "/poster?v=" + (dot > 0 ? name.substring(0, dot) : name);
     }
 }

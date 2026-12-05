@@ -108,6 +108,21 @@ public class PosterService {
         return mapper.toResponse(movie);
     }
 
+    /** Removes the poster; the object goes only after commit, so a rollback leaves the movie's poster intact. */
+    @Transactional
+    @Caching(evict = {
+            @CacheEvict(cacheNames = CacheNames.MOVIE, key = "#movieId"),
+            @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW}, allEntries = true)})
+    public void remove(UUID movieId) {
+        Movie movie = movies.find(movieId);
+        String key = movie.getPosterKey();
+        if (key == null) {
+            throw new ResourceNotFoundException("Poster of movie", movieId);
+        }
+        movie.setPosterKey(null);
+        objects.deleteAfterCommit(key);
+    }
+
     /** A short-lived presigned GET URL for the movie's poster. */
     @Transactional(readOnly = true)
     public URI downloadUrl(UUID movieId) {
