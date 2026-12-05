@@ -71,10 +71,16 @@ public class RoutesConfig {
                         .path("/api/v1/users/**")
                         .filters(RoutesConfig::commonFilters)
                         .uri(urls.authServiceUrl()))
+                // Catalog's admin-only reads (overview counts, the show list): a token is needed even for GET, so an
+                // anonymous caller is refused here, not only by catalog (decision 6). Catalog checks the ADMIN role.
+                .route(Routes.CATALOG_ADMIN, r -> r.order(Routes.ORDER_CATALOG)
+                        .path("/api/v1/admin/**")
+                        .filters(RoutesConfig::commonFilters)
+                        .uri(urls.catalogServiceUrl()))
                 // Catalog: public reads (incl. the poster redirect /api/v1/movies/{id}/poster), admin writes.
                 // Last, because /api/v1/shows/** would otherwise swallow booking's seats/holds paths.
                 .route(Routes.CATALOG, r -> r.order(Routes.ORDER_CATALOG)
-                        .path("/api/v1/movies/**", "/api/v1/theatres/**", "/api/v1/shows/**", "/api/v1/admin/**")
+                        .path("/api/v1/movies/**", "/api/v1/theatres/**", "/api/v1/shows/**")
                         .filters(RoutesConfig::commonFilters)
                         .metadata(ACCESS_METADATA, Access.PUBLIC_READS.name())
                         .uri(urls.catalogServiceUrl()));

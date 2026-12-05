@@ -44,6 +44,9 @@ class AuthenticationIT extends AbstractGatewayIT {
                 {"POST", "/api/v1/shows/s1/holds"},
                 {"POST", "/api/v1/movies"},
                 {"DELETE", "/api/v1/shows/s1"},
+                // Admin reads: unlike catalog's public GETs, they need a token at the gateway too
+                {"GET", "/api/v1/admin/overview"},
+                {"GET", "/api/v1/admin/shows"},
         };
         return Stream.of(routes).flatMap(route -> badCredentials()
                 .map(credential -> Arguments.of(route[0], route[1], credential.get()[0], credential.get()[1])));

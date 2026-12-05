@@ -21,6 +21,7 @@ public final class Routes {
     public static final String AUTH = "auth";
     public static final String AUTH_USERS = "auth-users";
     public static final String CATALOG = "catalog";
+    public static final String CATALOG_ADMIN = "catalog-admin";
     public static final String AUTH_DOCS = "auth-docs";
     public static final String CATALOG_DOCS = "catalog-docs";
     public static final String BOOKING_DOCS = "booking-docs";
