@@ -1829,3 +1829,133 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 - **P12:** let the poster 302 carry `Cache-Control: private, max-age=<presign TTL minus a margin>` (today 5 min), so
   browsers re-request `/poster` less often (fewer gateway hits and rate-limit tokens).
 - **Code splitting:** the bundle is 572 kB; lazy-load the admin area in P11.
+
+## P10 – Live seat selection & checkout
+
+### Why, for interviews
+
+**Snapshot + live updates without a race**
+- **The problem:** the page needs the current seat states (REST snapshot) *and* every change after that (STOMP
+  updates). Fetch first and subscribe second, and a change made in between is lost; the page shows a free seat that
+  is taken until the next reload.
+- **The order:** subscribe first, then fetch the snapshot. Updates arriving while the snapshot is in flight go into a
+  buffer; when the snapshot arrives, the buffer is replayed on top of it, in arrival order. A change made before the
+  subscription is in the snapshot; one made after it is in the buffer. Nothing falls in between.
+- **Why replaying is safe:** every update is an *absolute* assignment ("A7, A8 are now HELD by hold X until T"), not a
+  delta. Replaying one the snapshot already reflects changes nothing, and replaying them all in publish order ends in
+  the newest state. Deltas ("one more seat taken") would double-count.
+- **Stale updates:** each seat remembers the `occurredAt` of the last update applied to it and ignores older ones.
+  That covers two booking replicas committing A then B but publishing B first. `occurredAt` has microseconds and
+  Jackson drops trailing zeros (`…:00Z` vs `…:00.5Z`), so it is parsed to a number; a string compare gets it wrong.
+- **Duplicates:** `eventId` de-duplication (the last 1000 ids), so a redelivered update is a no-op.
+- **Residual window, said out loud:** the simple broker sends no receipt for SUBSCRIBE, so there are a few
+  microseconds between sending SUBSCRIBE and the broker registering it. A change committed in that window is still in
+  the snapshot, because the snapshot is read after a full HTTP round trip.
+- All of this is a **pure reducer** (`seatState.ts`) wrapped in a tiny external store (`useSyncExternalStore`), so the
+  ordering rules are unit-tested without React, and the page can read the new state right after an update to react to
+  "a seat you selected was just taken".
+
+**Reconnects**
+- Redis pub/sub and the simple broker keep no history, so updates sent while a client is disconnected are gone.
+  Therefore **every (re)connect fetches a new snapshot**, with the same buffering. The last state stays on screen
+  meanwhile, under a "Reconnecting… · seats may be out of date" badge.
+- **Backoff:** stompjs reconnects exponentially, 1 s doubling to a 30 s cap, so a restarting server is not stormed.
+  On top of that, the browser's `online` event or the tab becoming visible again (laptop wakes up) triggers an attempt
+  at once, so "Live" is back in milliseconds instead of up to 30 s. In the two-user run: 85 ms.
+- **Auth on reconnect:** browsers cannot set headers on a WebSocket handshake, so the token goes in STOMP CONNECT.
+  `beforeConnect` runs before every attempt and asks `getValidAccessToken()` (refreshing single-flight, P8), so a
+  reconnect an hour later still authenticates. It never throws: in stompjs 7 a rejected `beforeConnect` silently ends
+  the reconnect loop (I read the library source to confirm); without a token it connects anyway, the server refuses,
+  and the backoff retries.
+- **Fallback:** if the socket never comes up (a proxy that blocks WebSockets), the seats still appear after 4 s,
+  marked as not live.
+
+**Clock skew**
+- A hold expires at the server's `expiresAt`. A countdown computed with the browser's clock is wrong by however far
+  that clock is off (minutes are common on unsynced machines). The page shows the server's deadline on the server's
+  clock: every API response carries an HTTP `Date` header, and the offset is estimated NTP-style:
+  `offset = Date + 500 ms − (sentAt + receivedAt) / 2`. +500 ms because `Date` is truncated to the second; the sample
+  with the shortest round trip wins, because its uncertainty is smallest (±0.5 s + RTT/2).
+- The countdown recomputes from the clock every second instead of decrementing a counter, so a sleeping tab cannot
+  drift.
+- Expiry at 0: "Your hold expired", the hold is cleared and a new snapshot is fetched. A HELD seat whose `heldUntil`
+  has passed is shown as available even before the sweeper's EXPIRED update (≤ 10 s later), because the server lets a
+  new hold take over such a seat. In the `HOLD_TTL=40s` run, the other user's map freed the seat at 39.7 s.
+
+**Idempotent checkout from the UI**
+- The server side (P5) replays a stored response for a repeated `Idempotency-Key`. The UI's job is to send the
+  *same* key for every retry of one attempt and a *new* key for a new attempt.
+- **Key = one attempt = one hold + one choice,** kept in sessionStorage under the hold id. A double click, a retry
+  after a lost response or a 429, and a reload mid-payment all reuse it, so they replay instead of charging twice. In
+  memory, the key would be lost on reload; in localStorage, it would outlive the tab for no reason. It is not a secret
+  (it only works with the user's token), unlike the access token, which stays in memory.
+- Picking the other demo button afterwards is a new request body, so it gets a new key (the old key would be a 422);
+  the hold can only be paid once, so that cannot double-charge either.
+- **Double submit:** buttons are disabled while paying, and a `useRef` guard blocks a second call in the same tick,
+  before React has re-rendered. The test fires two `click()`s in one `act()`; without the ref it sends two requests.
+- Outcomes map to actions: 201 → ticket (replayed → "Already paid"); 402 / 502 / hold-lost → "seats released", back
+  to the map; checkout-in-progress, 429 and network loss → stay, and press the same button again (same key).
+- **Pending tickets** are polled every 2 s for at most 60 s, then "Still processing" with "Check again". Recovery
+  settles stuck checkouts within about 2 minutes, so polling forever would only load the server.
+
+**Accessibility of the seat map**
+- **ARIA grid** (rows → row header + cells, each cell a `<button>`), with **roving tabindex**: one seat is in the Tab
+  order, so Tab enters and leaves a 300-seat map in one step. Arrow keys move to the nearest *seat* (skipping aisles
+  and empty rows; up/down picks the closest column), Home/End jump to the row ends, Enter/Space toggle (native
+  button).
+- **Labels say everything a sighted user sees:** "Row C, seat 3, Gold, ₹250.00, held by someone else". Taken seats
+  stay focusable with `aria-disabled` (not `disabled`), so keyboard and screen-reader users can explore the map.
+- **Never colour alone (WCAG 1.4.1):** category = colour + border shape (solid, double, rounded recliner); status =
+  fill + symbol or pattern (✓ selected, ★ yours, stripes held, ✕ booked). A legend shows both.
+- **Live regions with restraint:** "seat taken" notices are polite; the countdown is a `timer` whose spoken text
+  changes only at minute marks, 30 s and 10 s, not every second.
+- **Performance:** `Seat` is `React.memo` with primitive props and one stable `onToggle` (a ref to the latest
+  handler), and key handling is delegated to the grid. A live update re-renders only the seats whose view changed.
+
+### Likely questions (short model answers)
+1. **"Why subscribe before fetching?"** Otherwise a change between the fetch and the subscription is lost. Subscribing
+   first means every change is either in the snapshot or in the buffer.
+2. **"Couldn't you just apply events with a timestamp newer than the snapshot?"** The snapshot has no precise
+   timestamp (the `Date` header has whole seconds), and per-seat ordering is what matters. Absolute updates replayed in
+   order, plus a per-seat `occurredAt` watermark, need no snapshot time.
+3. **"What happens to updates while the socket is down?"** They are lost by design (pub/sub). Every reconnect fetches
+   a new snapshot, so the page converges.
+4. **"How do you handle the access token expiring during a long WebSocket session?"** The open connection was
+   authenticated at CONNECT and stays open. Each *re*connect calls `getValidAccessToken()` first, which refreshes if
+   the token has less than 30 s left.
+5. **"Why not count down from 300 seconds locally?"** Client clocks are wrong and sleeping tabs pause timers. The
+   deadline is the server's `expiresAt` on the server's clock (estimated from `Date`), recomputed every second.
+6. **"A user double-clicks Pay on a slow network. What happens?"** The ref guard and disabled buttons send one request.
+   If a second request does go out (another tab, a reload), it carries the same Idempotency-Key and the server replays
+   the first answer: one charge, one booking.
+7. **"Why sessionStorage for the key?"** It must survive a reload (that is the case it exists for) but not the tab,
+   and it is not a credential.
+8. **"How is the seat map usable without a mouse or without colour vision?"** One Tab stop, arrow-key navigation,
+   complete labels, and every colour paired with a shape, symbol or pattern.
+9. **"How do you test real-time code without a broker?"** The page depends on a `SeatEventsSource` interface; tests
+   inject a fake and play the broker (`goLive`, `drop`, `emit`). The STOMP adapter has its own test against a mocked
+   `Client`, and a two-browser Playwright run covers the real thing.
+
+### Gotchas
+- **stompjs 7: a rejected `beforeConnect` ends the reconnect loop** with no error. Catch inside it.
+- **`findByRole` can return a node that is about to be replaced:** after navigating between two pages that both say
+  "Booking not found", it found the old heading, which React then removed. Wait for the new request first, or use
+  `waitFor(() => getByRole(...))`.
+- **`waitFor` with fake timers:** its own timeout is a fake timer too. Advancing time inside it expires it after two
+  rounds. Use a bounded loop of `advanceTimersByTimeAsync`.
+- **MSW: the first handler in one `server.use(a, b)` call wins.** A "fail three times" handler must come before the
+  normal one and fall through by returning `undefined`.
+- **A double-click test with user-event does not prove a ref guard:** React re-renders (and disables the button)
+  between the two clicks. Two `click()` calls inside one `act()` do.
+- **A test for "re-check every 1 s" passed with 5 s** because expiry landed exactly on a 5 s tick. Putting it between
+  ticks (32 s) made it bite.
+- **In dev, Vite's HMR client opens a WebSocket of its own (`/`).** Count only `/ws` when checking that anonymous
+  users open no seat socket.
+
+### Follow-ups
+- **P12 (nginx):** proxy `/ws` with `proxy_http_version 1.1`, `Upgrade`/`Connection: upgrade` headers and a
+  `proxy_read_timeout` well above the 10 s heart-beat. nginx sends its own `Date` header: still a server clock, so the
+  skew estimate keeps working.
+- **P13 (CI):** tune Vitest for the Jenkins agent (`maxWorkers`, a slightly higher `testTimeout`) against cold-start
+  timeouts of a file's first test.
+- **P18:** the two-browser script (hold/pay/decline/drop/expiry) is the core of the real E2E suite.

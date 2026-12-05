@@ -189,9 +189,25 @@ make fe-build     # production bundle in frontend/dist
   showtimes for 7 days. Dates and times are always India's (Asia/Kolkata, the catalog's zone), whatever the browser's
   time zone. Showtimes are grouped theatre → screen, each with "from ₹<cheapest seat>", and link to `/shows/:id`
   (the seat page from P10).
-- **Data layer:** one `catalogApi.ts` with types mirroring the backend DTOs, TanStack Query keys under `['catalog']`,
+- **Seat page (`/shows/:id`):** the show is public; the live seat map needs a login ("Log in to choose your seats"
+  comes back to the show). The map is drawn from the catalog layout (aisles and gaps stay empty) and kept live over
+  STOMP (`@stomp/stompjs`, same-origin `/ws`, a fresh token on every reconnect): subscribe first, then fetch the
+  snapshot, buffer updates that arrive meanwhile, and fetch a new snapshot after every reconnect. A badge shows
+  "Live" / "Reconnecting…"; losing the network or sleeping the laptop reconnects at once when it comes back. A seat
+  you selected that someone else takes is dropped with a notice. Hold → a countdown on the **server's** clock (from
+  the HTTP `Date` header), Release, and "Your hold expired" at 0; a reload restores the hold (`holds/me`).
+  Accessible: an ARIA grid with one Tab stop, arrow keys, labels like "Row A, seat 7, Gold, ₹250.00, available", and
+  colour always paired with a shape, symbol or pattern.
+- **Checkout (`/shows/:id/checkout`):** summary, the countdown and a clearly labelled **demo payment** (Pay / Decline
+  simulate the mock provider). One `Idempotency-Key` per attempt, kept in sessionStorage under the hold id, so a
+  double click, a retry or a reload mid-payment replays instead of charging twice.
+- **Tickets:** `/bookings/:id` shows the ticket code and a QR code (`qrcode.react`); a pending payment is polled for
+  up to 60 s. `/bookings` lists your bookings (paged, status badges) and cancels upcoming ones after a confirmation
+  dialog; past the cut-off the server's rule is shown.
+- **Data layer:** one `catalogApi.ts` with types mirroring the backend DTOs, TanStack Query keys under `['catalog']` (`bookingApi.ts` / `['booking']` likewise),
   minutes of `staleTime` for rarely changing data, and one error toast (with the correlation Ref) per failed query.
-- **Stack:** Tailwind CSS 4, React Router 8, TanStack Query 5, Zustand 5, Axios, React Hook Form + Zod.
+- **Stack:** Tailwind CSS 4, React Router 8, TanStack Query 5, Zustand 5, Axios, React Hook Form + Zod,
+  @stomp/stompjs 7, qrcode.react 4.
 - **Tooling notes:**
   - Versions are exact. TypeScript stays on 6.0 until typescript-eslint supports 7.
   - Node ≥ 24.15 (jsdom 31 needs it); the lock file is written by the npm that comes with it (11.21.3).
@@ -276,12 +292,14 @@ Without the header, a cookie is ignored. That and `SameSite=Strict` make the coo
 Every booking endpoint needs an access token.
 
 - `GET /api/v1/shows/{showId}/seats`: every seat of the show with its state (`AVAILABLE`, `HELD`, `BOOKED`) in
-  layout order; `heldUntil` for held seats.
+  layout order; `heldUntil` for held seats; `maxSeatsPerHold` (`MAX_SEATS_PER_HOLD`), so the UI never hard-codes it.
 - `POST /api/v1/shows/{showId}/holds` `{"seatIds": ["A1", "A2"]}`: holds up to 10 seats for 5 minutes, all or
   none. `409 seats-unavailable` lists the seats that are taken. One active hold per user per show
   (`409 active-hold-exists` returns its `holdId`).
 - `GET` / `DELETE /api/v1/shows/{showId}/holds/{holdId}`: your hold / release it (idempotent). Someone else's hold
   gives 403.
+- `GET /api/v1/shows/{showId}/holds/me`: your running hold for the show (200), or 204 when there is none (an expired,
+  not yet swept hold counts as none). The seat page restores a hold from it after a reload.
 - Holds that run out are released by a sweeper every 10 s.
 - Metrics: `seatlock_seat_holds_active`, `seatlock_hold_requests_total{outcome}`,
   `seatlock_holds_closed_total{reason}`, `seatlock_hold_redis_fallbacks_total`.
@@ -359,7 +377,8 @@ Clients see seats change in real time over STOMP on a plain WebSocket (no SockJS
 - Heart-beats every 10 s both ways. Metrics: `seatlock_websocket_sessions_active`,
   `seatlock_seat_events_published_total{status}`, `seatlock_seat_events_publish_failures_total`.
 
-Design notes: [docs/interview-notes.md](docs/interview-notes.md#p4--live-seat-updates).
+Design notes: [docs/interview-notes.md](docs/interview-notes.md#p4--live-seat-updates); the browser side in
+[P10](docs/interview-notes.md#p10--live-seat-selection--checkout).
 
 ## CI/CD
 
