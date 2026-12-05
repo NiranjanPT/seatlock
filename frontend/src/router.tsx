@@ -6,7 +6,8 @@ import { CheckoutPage } from './pages/checkout/CheckoutPage';
 import { LoginPage } from './pages/LoginPage';
 import { MovieDetailsPage } from './pages/movie/MovieDetailsPage';
 import { MoviesPage } from './pages/movies/MoviesPage';
-import { MyBookingsPage } from './pages/MyBookingsPage';
+import { BookingPage } from './pages/bookings/BookingPage';
+import { MyBookingsPage } from './pages/bookings/MyBookingsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RegisterPage } from './pages/RegisterPage';
@@ -33,6 +34,7 @@ export const routes: RouteObject[] = [
             children: [
               { path: 'profile', element: <ProfilePage /> },
               { path: 'bookings', element: <MyBookingsPage /> },
+              { path: 'bookings/:bookingId', element: <BookingPage /> },
               { path: 'shows/:showId/checkout', element: <CheckoutPage /> },
               {
                 element: <RequireRole role="ADMIN" />,

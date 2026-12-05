@@ -1,13 +1,14 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 
 /** Small shared building blocks. Kept in one file while they are this small. */
 
-type ButtonVariant = 'primary' | 'secondary' | 'ghost';
+type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
 const BUTTON_STYLES: Record<ButtonVariant, string> = {
   primary: 'bg-brand-600 text-white hover:bg-brand-700 disabled:bg-brand-600/60',
   secondary: 'border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-60',
   ghost: 'text-slate-700 hover:bg-slate-100 disabled:opacity-60',
+  danger: 'bg-red-600 text-white hover:bg-red-700 disabled:bg-red-600/60',
 };
 
 export function Button({
@@ -17,7 +18,12 @@ export function Button({
   children,
   disabled,
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant; loading?: boolean }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant;
+  loading?: boolean;
+  /** React 19: a plain prop, passed on to the <button> */
+  ref?: Ref<HTMLButtonElement>;
+}) {
   return (
     <button
       {...props}
