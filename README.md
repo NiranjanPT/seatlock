@@ -284,7 +284,9 @@ Without the header, a cookie is ignored. That and `SameSite=Strict` make the coo
   `PUT /api/v1/theatres/{t}/screens/{s}/layout` builds a seat map from rows, columns, a category per row, aisles
   and gaps.
 - **Posters** go straight from the browser to S3/MinIO: request a presigned upload URL, `PUT` the image, confirm
-  the key. `GET /api/v1/movies/{id}/poster` redirects to a short-lived download URL.
+  the key. `GET /api/v1/movies/{id}/poster` redirects to a short-lived download URL. The browser's `PUT` is a
+  cross-origin request, so the S3 API needs CORS for the app's origin: locally `MINIO_CORS_ALLOW_ORIGIN` in `.env`
+  (default `http://localhost:5173,http://localhost:4173`; MinIO's own default would allow any site).
 - Reads are cached in Redis as JSON, and admin writes evict the affected entries.
 
 ## Booking

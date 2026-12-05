@@ -155,6 +155,10 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set it in .env (copy .env.example)}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set it in .env (copy .env.example)}
+      # CORS for the browser's direct poster upload (presigned PUT, P11): only the SPA's origins may call the S3 API
+      # from a page. MinIO's default is "*" (any site, credentials allowed). Comma-separated; Vite dev 5173 and
+      # vite preview 4173 by default; add the nginx origin when the app runs in containers (P12).
+      MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_CORS_ALLOW_ORIGIN:-http://localhost:5173,http://localhost:4173}
     ports:
       - "127.0.0.1:9002:9000"   # S3 API (host 9000 belongs to SonarQube)
       - "127.0.0.1:9003:9001"   # web console
