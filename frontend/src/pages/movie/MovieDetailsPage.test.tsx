@@ -238,10 +238,9 @@ describe('movie details page', () => {
         .getAllByRole('listitem')
         .map((li) => li.textContent),
     ).toEqual(['Silver ₹180.00', 'Gold ₹250.00']);
-    expect(within(screen.getByRole('main')).getByRole('link', { name: 'Log in' })).toHaveAttribute(
-      'href',
-      `/login?next=${encodeURIComponent(`/shows/${showId}`)}`,
-    );
+    expect(
+      within(screen.getByRole('main')).getByRole('link', { name: 'Log in to choose your seats' }),
+    ).toHaveAttribute('href', `/login?next=${encodeURIComponent(`/shows/${showId}`)}`);
   });
 });
 

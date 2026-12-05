@@ -1,17 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
 import { Link, useParams } from 'react-router';
-import { catalogKeys, catalogStaleTime, getShow, type SeatCategory } from '../../api/catalogApi';
+import { catalogKeys, catalogStaleTime, getShow } from '../../api/catalogApi';
 import { useAuthStore } from '../../auth/authStore';
 import { loginPath } from '../../auth/redirect';
 import { QueryError } from '../../components/QueryError';
-import { EmptyState, Skeleton } from '../../components/ui';
+import { Skeleton } from '../../components/ui';
 import { formatPrice, formatShowDateTime } from '../../lib/format';
 import { isUuid } from '../../lib/ids';
 import { NotFoundPage } from '../NotFoundPage';
-
-const CATEGORY_ORDER: SeatCategory[] = ['SILVER', 'GOLD', 'RECLINER'];
-const CATEGORY_LABEL: Record<SeatCategory, string> = { SILVER: 'Silver', GOLD: 'Gold', RECLINER: 'Recliner' };
+import { CATEGORY_LABEL, CATEGORY_ORDER } from './seatLabels';
+import { SeatSelection } from './SeatSelection';
 
 function ShowNotFound() {
   return (
@@ -20,8 +19,9 @@ function ShowNotFound() {
 }
 
 /**
- * `/shows/:showId`, where the showtime buttons lead. For now it shows the show from the public catalog; the seat map
- * (booking-service, needs a token) replaces the placeholder in the next step.
+ * `/shows/:showId`, the seat page. The show itself comes from the public catalog, so anyone can see what and where it
+ * is; the live seat map needs a token (booking-service), so anonymous visitors are asked to log in first and open no
+ * WebSocket. The URL carries only the show id: shareable, and a reload restores everything (a running hold too).
  */
 export function ShowPage() {
   const { showId } = useParams();
@@ -73,17 +73,17 @@ function ShowSummary({ showId }: { showId: string }) {
         ))}
       </ul>
       <div className="mt-8">
-        <EmptyState title="Seat selection is coming soon" icon="💺">
-          {sessionStatus === 'authenticated' && <p>You will pick your seats here.</p>}
-          {sessionStatus === 'anonymous' && (
-            <p>
+        {sessionStatus === 'authenticated' && <SeatSelection key={showId} show={show.data} />}
+        {sessionStatus === 'anonymous' && (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center">
+            <p className="font-semibold">
               <Link to={loginPath(`/shows/${showId}`)} className="text-brand-700 font-semibold underline">
-                Log in
-              </Link>{' '}
-              to choose your seats.
+                Log in to choose your seats
+              </Link>
             </p>
-          )}
-        </EmptyState>
+            <p className="mt-1 text-sm text-slate-600">You will come straight back to this show.</p>
+          </div>
+        )}
       </div>
     </section>
   );

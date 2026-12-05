@@ -4,6 +4,7 @@ import { useAuthStore } from './auth/authStore';
 import { bootstrapSession, listenForLogoutInOtherTabs } from './auth/session';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toaster } from './components/Toaster';
+import { SeatEventsContext, type SeatEventsSource } from './live/seatEvents';
 import { createQueryClient } from './queryClient';
 
 /**
@@ -29,10 +30,21 @@ function SessionLifecycle({ queryClient }: { queryClient: QueryClient }) {
   return null;
 }
 
-/** Providers around the router. `children` is the router (browser router in main.tsx, memory router in tests). */
-export function AppProviders({ children, queryClient }: { children: ReactNode; queryClient?: QueryClient }) {
+/**
+ * Providers around the router. `children` is the router (browser router in main.tsx, memory router in tests).
+ * `seatEvents` replaces the STOMP connection for live seat updates (tests pass a fake).
+ */
+export function AppProviders({
+  children,
+  queryClient,
+  seatEvents,
+}: {
+  children: ReactNode;
+  queryClient?: QueryClient;
+  seatEvents?: SeatEventsSource;
+}) {
   const [client] = useState(() => queryClient ?? createQueryClient());
-  return (
+  const app = (
     <ErrorBoundary>
       <QueryClientProvider client={client}>
         <SessionLifecycle queryClient={client} />
@@ -41,4 +53,5 @@ export function AppProviders({ children, queryClient }: { children: ReactNode; q
       </QueryClientProvider>
     </ErrorBoundary>
   );
+  return seatEvents ? <SeatEventsContext value={seatEvents}>{app}</SeatEventsContext> : app;
 }

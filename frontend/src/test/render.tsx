@@ -6,20 +6,30 @@ import { RouterProvider } from 'react-router/dom';
 import { AppProviders } from '../App';
 import { createQueryClient } from '../queryClient';
 import { routes } from '../router';
+import { createFakeSeatEvents } from './seatEvents';
 import { server } from './server';
 import { makeAccessToken, tokenResponse } from './tokens';
 import type { Role } from '../auth/jwt';
 
-/** Renders the whole app (providers, session restore, routes) at `path`. */
-export function renderApp(path = '/') {
+interface RenderOptions {
+  /** For tests with fake timers: let user-event advance them */
+  advanceTimers?: (ms: number) => unknown;
+}
+
+/**
+ * Renders the whole app (providers, session restore, routes) at `path`. Live seat updates come from a fake source
+ * (`live`), never a real WebSocket.
+ */
+export function renderApp(path = '/', { advanceTimers }: RenderOptions = {}) {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const user = userEvent.setup();
+  const user = userEvent.setup(advanceTimers ? { advanceTimers } : {});
+  const live = createFakeSeatEvents();
   render(
-    <AppProviders queryClient={createQueryClient({ retryDelay: 0 })}>
+    <AppProviders queryClient={createQueryClient({ retryDelay: 0 })} seatEvents={live.source}>
       <RouterProvider router={router} />
     </AppProviders>,
   );
-  return { router, user };
+  return { router, user, live };
 }
 
 /** The browser has a valid refresh cookie: the app's silent refresh on load restores this user. */
