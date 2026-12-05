@@ -29,7 +29,14 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true)
 public class MovieService {
 
-    /** Newest releases first; title and id make the order total, so paging never skips or repeats a movie. */
+    /**
+     * Newest releases first; title and id make the order total, so paging never skips or repeats a movie.
+     *
+     * <p>Property names as strings on purpose. Spring Data's typed alternative, {@code Sort.sort(Movie.class).by(
+     * Movie::getReleaseDate)}, records the getter call on a CGLIB proxy of the entity, and Spring then logs a WARN for
+     * every {@code final} method it cannot proxy ({@code Movie.update}, final because the constructor calls it). A
+     * mistyped name still fails fast: the paging ITs run every sort against PostgreSQL.
+     */
     private static final Sort SEARCH_ORDER = Sort.by(
             Sort.Order.desc("releaseDate").nullsLast(), Sort.Order.asc("title"), Sort.Order.asc("id"));
 

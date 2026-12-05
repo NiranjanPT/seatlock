@@ -25,7 +25,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true)
 public class AdminService {
 
-    /** Ordered by start time, then id, so pages are stable even when two shows start together. */
+    /**
+     * Ordered by start time, then id, so pages are stable even when two shows start together. Strings, not a typed
+     * sort: see {@code MovieService.SEARCH_ORDER}.
+     */
     private static final Sort SHOW_ORDER = Sort.by("startTime", "id");
 
     private final TheatreRepository theatres;
