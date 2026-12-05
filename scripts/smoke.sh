@@ -9,7 +9,8 @@
 #      show 7 days ahead (outside the 2 h cancel cutoff).
 #   2. A fresh user (smoke-<timestamp>@example.invalid) registers, logs in, views the seats, holds two of them, checks
 #      out (simulate SUCCESS) with an Idempotency-Key, replays the checkout, finds it in "my bookings", and cancels it.
-#   3. Extra checks: no token → 401, /internal → 404, poster presign, admin analytics, token refresh and logout.
+#   3. Extra checks: no token → 401, /internal → 404, poster presign, admin analytics, token refresh and logout, in
+#      both API mode (refresh token in the JSON body) and browser mode (X-Auth-Client: web, HttpOnly cookie).
 #   4. Cleanup in an EXIT trap, so it also runs after a failure: the admin deletes show, screen, theatre and movie.
 #
 # Unavoidable leftovers (there are no delete APIs for them, and test-only endpoints are not worth adding): the smoke
@@ -230,4 +231,36 @@ call logout POST /api/v1/auth/logout "$(jq -n --arg r "$NEW_REFRESH_TOKEN" '{ref
 expect 204
 
 call refresh-after-logout POST /api/v1/auth/refresh "$(jq -n --arg r "$NEW_REFRESH_TOKEN" '{refreshToken: $r}')"
+expect 401
+
+# Browser mode (X-Auth-Client: web), as the React app uses it: the refresh token lives only in an HttpOnly cookie.
+# curl's cookie jar plays the browser's.
+echo "Browser (cookie) mode"
+JAR="$TMP/cookies"
+WEB=(-H 'X-Auth-Client: web' -b "$JAR" -c "$JAR")
+cookie_value() { header set-cookie | sed -n 's/^seatlock_refresh=\([^;]*\).*/\1/p'; }
+
+call web-login POST /api/v1/auth/login \
+  "$(jq -n --arg e "$USER_EMAIL" --arg p "$USER_PASSWORD" '{email: $e, password: $p}')" "${WEB[@]}"
+expect 200
+check "the body has an access token and no refresh token" '(.accessToken | length > 0) and (has("refreshToken") | not)'
+SET_COOKIE="$(header set-cookie)"
+for attribute in HttpOnly SameSite=Strict Path=/api/v1/auth; do
+  [[ "$SET_COOKIE" == *"$attribute"* ]] || fail "the refresh cookie has $attribute"
+done
+WEB_COOKIE="$(cookie_value)"
+[[ -n "$WEB_COOKIE" ]] || fail "login sets the refresh cookie"
+
+call web-refresh POST /api/v1/auth/refresh "" "${WEB[@]}"
+expect 200
+check "the body has no refresh token" 'has("refreshToken") | not'
+NEW_WEB_COOKIE="$(cookie_value)"
+[[ -n "$NEW_WEB_COOKIE" && "$NEW_WEB_COOKIE" != "$WEB_COOKIE" ]] || fail "refresh rotates the cookie"
+
+call web-logout POST /api/v1/auth/logout "" "${WEB[@]}"
+expect 204
+[[ "$(header set-cookie)" == *Max-Age=0* ]] || fail "logout deletes the cookie"
+
+call web-refresh-after-logout POST /api/v1/auth/refresh "" -H 'X-Auth-Client: web' \
+  -b "seatlock_refresh=$NEW_WEB_COOKIE"
 expect 401
