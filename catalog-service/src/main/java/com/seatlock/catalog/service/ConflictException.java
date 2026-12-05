@@ -1,5 +1,7 @@
 package com.seatlock.catalog.service;
 
+import java.util.Map;
+
 /**
  * The request is valid but clashes with the current state of the catalog. The API answers 409 with a problem
  * {@code type} of {@code urn:seatlock:problem:<reason slug>}, so a client can tell the cases apart.
@@ -46,13 +48,24 @@ public class ConflictException extends RuntimeException {
     }
 
     private final Reason reason;
+    private final Map<String, Object> properties;
 
     public ConflictException(Reason reason, String detail) {
+        this(reason, detail, Map.of());
+    }
+
+    /** @param properties extra ProblemDetail members, e.g. {@code conflictingShow} for {@link Reason#SHOW_OVERLAP} */
+    public ConflictException(Reason reason, String detail, Map<String, Object> properties) {
         super(detail);
         this.reason = reason;
+        this.properties = Map.copyOf(properties);
     }
 
     public Reason reason() {
         return reason;
+    }
+
+    public Map<String, Object> properties() {
+        return properties;
     }
 }

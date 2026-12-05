@@ -2,6 +2,7 @@ package com.seatlock.catalog.service;
 
 import com.seatlock.catalog.api.ShowMapper;
 import com.seatlock.catalog.api.TheatreMapper;
+import com.seatlock.catalog.api.dto.ConflictingShow;
 import com.seatlock.catalog.api.dto.MovieShowtimesResponse;
 import com.seatlock.catalog.api.dto.ShowDetailsResponse;
 import com.seatlock.catalog.api.dto.ShowRequest;
@@ -174,14 +175,16 @@ public class ShowService {
             existing.reschedule(movie, screen, request.startTime(), request.prices());
         }
         UUID excludeId = existing != null ? existing.getId() : NO_SHOW;
-        if (shows.existsOverlapping(screen.getId(), show.getStartTime(), show.getEndTime(), excludeId)) {
-            throw overlap(screen);
+        List<Show> clashes = shows.findOverlapping(screen.getId(), show.getStartTime(), show.getEndTime(), excludeId);
+        if (!clashes.isEmpty()) {
+            throw overlap(screen, clashes.getFirst());
         }
         try {
             return shows.saveAndFlush(show);
         } catch (DataIntegrityViolationException e) {
             if (Constraints.violated(e, OVERLAP_CONSTRAINT)) {
-                throw overlap(screen);
+                // Lost a race with a concurrent scheduling: the DB constraint caught it, we do not know which show won
+                throw overlap(screen, null);
             }
             throw e;
         }
@@ -208,9 +211,17 @@ public class ShowService {
         }
     }
 
-    private static ConflictException overlap(Screen screen) {
+    /** @param clash the show in the way, or null when only the database constraint knows */
+    private static ConflictException overlap(Screen screen, Show clash) {
+        String detail = "Screen " + screen.getId() + " already has a show during that time.";
+        if (clash == null) {
+            return new ConflictException(ConflictException.Reason.SHOW_OVERLAP, detail);
+        }
         return new ConflictException(ConflictException.Reason.SHOW_OVERLAP,
-                "Screen " + screen.getId() + " already has a show during that time.");
+                detail + " '" + clash.getMovie().getTitle() + "' runs from " + clash.getStartTime() + " to "
+                        + clash.getEndTime() + ".",
+                Map.of("conflictingShow", new ConflictingShow(clash.getId(), clash.getMovie().getTitle(),
+                        clash.getStartTime(), clash.getEndTime())));
     }
 
     // ---------------------------------------------------------------- lookups

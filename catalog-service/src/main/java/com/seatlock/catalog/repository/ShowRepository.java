@@ -20,14 +20,16 @@ public interface ShowRepository extends JpaRepository<Show, UUID>, JpaSpecificat
     long countByStartTimeAfter(Instant instant);
 
     /**
-     * Is there another show on this screen whose {@code [start, end)} range overlaps the given one? Two ranges overlap
-     * exactly when each starts before the other ends. {@code excludeId} skips the show being rescheduled.
+     * The other shows on this screen whose {@code [start, end)} range overlaps the given one, earliest first. Two ranges
+     * overlap exactly when each starts before the other ends. {@code excludeId} skips the show being rescheduled. The
+     * movie is fetched too: the 409 names the conflicting show, so the admin sees what is in the way.
      */
     @Query("""
-            select count(s) > 0 from Show s
+            select s from Show s join fetch s.movie
             where s.screen.id = :screenId and s.id <> :excludeId
-              and s.startTime < :end and s.endTime > :start""")
-    boolean existsOverlapping(@Param("screenId") UUID screenId, @Param("start") Instant start,
+              and s.startTime < :end and s.endTime > :start
+            order by s.startTime""")
+    List<Show> findOverlapping(@Param("screenId") UUID screenId, @Param("start") Instant start,
             @Param("end") Instant end, @Param("excludeId") UUID excludeId);
 
     /** A show with everything the details page needs, in one query (prices load by batch fetch). */

@@ -211,7 +211,7 @@ class TheatreShowApiIT extends AbstractIntegrationTest {
         void overlappingShowOnTheSameScreenReturns409() {
             Venue venue = createVenue("City" + unique());
             MovieResponse movie = createMovie();
-            createShow(movie.id(), venue.screen().id(), localTime(2, 10)); // 10:00-12:00
+            ShowResponse existing = createShow(movie.id(), venue.screen().id(), localTime(2, 10)); // 10:00-12:00
 
             client.post().uri("/api/v1/shows")
                     .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
@@ -219,7 +219,13 @@ class TheatreShowApiIT extends AbstractIntegrationTest {
                     .body(new ShowRequest(movie.id(), venue.screen().id(), localTime(2, 11), ALL_PRICES))
                     .exchange()
                     .expectStatus().isEqualTo(409)
-                    .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:show-overlap");
+                    .expectBody()
+                    .jsonPath("$.type").isEqualTo("urn:seatlock:problem:show-overlap")
+                    // The show in the way, so the admin UI can name it
+                    .jsonPath("$.conflictingShow.id").isEqualTo(existing.id().toString())
+                    .jsonPath("$.conflictingShow.movieTitle").isEqualTo(movie.title())
+                    .jsonPath("$.conflictingShow.startTime").isEqualTo(existing.startTime().toString())
+                    .jsonPath("$.conflictingShow.endTime").isEqualTo(existing.endTime().toString());
 
             // Back-to-back is fine: ranges are half-open [start, end)
             createShow(movie.id(), venue.screen().id(), localTime(2, 12));

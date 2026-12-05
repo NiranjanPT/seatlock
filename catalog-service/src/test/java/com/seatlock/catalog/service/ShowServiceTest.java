@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import com.seatlock.catalog.api.ShowMapper;
 import com.seatlock.catalog.api.TheatreMapper;
+import com.seatlock.catalog.api.dto.ConflictingShow;
 import com.seatlock.catalog.api.dto.ShowRequest;
 import com.seatlock.catalog.config.CatalogProperties;
 import com.seatlock.catalog.domain.Movie;
@@ -133,13 +134,18 @@ class ShowServiceTest {
     }
 
     @Test
-    void overlappingShowIsAConflict() {
+    void overlappingShowIsAConflictThatNamesTheShowInTheWay() {
         when(layouts.findByScreenId(screen.getId())).thenReturn(Optional.of(layout));
-        when(shows.existsOverlapping(eq(screen.getId()), eq(START), any(), any())).thenReturn(true);
+        Show clash = new Show(movie, screen, START.plusSeconds(1800), silverAndRecliner());
+        ReflectionTestUtils.setField(clash, "id", UUID.randomUUID());
+        when(shows.findOverlapping(eq(screen.getId()), eq(START), any(), any())).thenReturn(List.of(clash));
 
         assertThatThrownBy(() -> service.create(request(silverAndRecliner())))
-                .isInstanceOf(ConflictException.class)
-                .extracting("reason").isEqualTo(ConflictException.Reason.SHOW_OVERLAP);
+                .isInstanceOfSatisfying(ConflictException.class, e -> {
+                    assertThat(e.reason()).isEqualTo(ConflictException.Reason.SHOW_OVERLAP);
+                    assertThat(e.properties()).containsEntry("conflictingShow", new ConflictingShow(clash.getId(),
+                            clash.getMovie().getTitle(), clash.getStartTime(), clash.getEndTime()));
+                });
         verify(shows, never()).saveAndFlush(any());
     }
 
@@ -150,9 +156,12 @@ class ShowServiceTest {
                 "could not execute statement", new RuntimeException(
                         "ERROR: conflicting key value violates exclusion constraint \"ex_shows_screen_overlap\"")));
 
+        // Lost the race: the database knows there is an overlap, but not which show it is
         assertThatThrownBy(() -> service.create(request(silverAndRecliner())))
-                .isInstanceOf(ConflictException.class)
-                .extracting("reason").isEqualTo(ConflictException.Reason.SHOW_OVERLAP);
+                .isInstanceOfSatisfying(ConflictException.class, e -> {
+                    assertThat(e.reason()).isEqualTo(ConflictException.Reason.SHOW_OVERLAP);
+                    assertThat(e.properties()).isEmpty();
+                });
     }
 
     @Test
