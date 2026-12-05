@@ -27,6 +27,22 @@ const adminRoutes: RouteObject[] = [
         index: true,
         lazy: async () => ({ Component: (await import('./pages/admin/AdminHomePage')).AdminHomePage }),
       },
+      {
+        path: 'theatres',
+        lazy: async () => ({ Component: (await import('./pages/admin/theatres/TheatresPage')).TheatresPage }),
+      },
+      {
+        path: 'theatres/new',
+        lazy: async () => ({
+          Component: (await import('./pages/admin/theatres/TheatreNewPage')).TheatreNewPage,
+        }),
+      },
+      {
+        path: 'theatres/:theatreId',
+        lazy: async () => ({
+          Component: (await import('./pages/admin/theatres/TheatreEditPage')).TheatreEditPage,
+        }),
+      },
     ],
   },
 ];

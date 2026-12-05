@@ -1,7 +1,10 @@
 import { NavLink, Outlet } from 'react-router';
 
 /** The admin sections. Each page is its own lazily loaded chunk (router.tsx). */
-const SECTIONS = [{ to: '/admin', label: 'Overview', end: true }] as const;
+const SECTIONS = [
+  { to: '/admin', label: 'Overview', end: true },
+  { to: '/admin/theatres', label: 'Theatres', end: false },
+] as const;
 
 const tabClass = ({ isActive }: { isActive: boolean }) =>
   `block rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap ${
