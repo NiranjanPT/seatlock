@@ -19,6 +19,12 @@ public final class CorrelationIds {
     public static final String MDC_KEY = "correlationId";
 
     /**
+     * Name of the extra property in every RFC 7807 problem body that carries the request's id, so a user can quote the
+     * id from an error message (the frontend shows it as "Ref").
+     */
+    public static final String PROBLEM_PROPERTY = "correlationId";
+
+    /**
      * What an incoming id may look like: short and plain. Anything else (log-line injection with newlines, JSON
      * breaking quotes, megabyte-long values) is replaced, never logged.
      */

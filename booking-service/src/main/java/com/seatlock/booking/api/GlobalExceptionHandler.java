@@ -18,12 +18,15 @@ import com.seatlock.booking.service.ResourceNotFoundException;
 import com.seatlock.booking.service.SeatsUnavailableException;
 import com.seatlock.booking.service.ShowStartedException;
 import com.seatlock.common.error.ProblemTypes;
+import com.seatlock.common.web.CorrelationIds;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -258,6 +261,37 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         problem.setType(type);
         problem.setTitle(title);
         problem.setInstance(URI.create(request.getRequestURI()));
+        addCorrelationId(problem);
         return problem;
+    }
+
+    /**
+     * Every response body this advice writes passes here, including Spring MVC's own errors (404 for an unknown path,
+     * 405, an unreadable body), which {@link ResponseEntityExceptionHandler} renders with {@code type: about:blank}.
+     * Those get the type the gateway uses for the same status ({@link ProblemTypes#slugForStatus}); MVC's title is
+     * already the reason phrase and its detail is written for clients. Every problem also gets the request's
+     * {@code correlationId}, so one format comes back whether the gateway or a service answered.
+     */
+    @Override
+    protected ResponseEntity<Object> createResponseEntity(
+            @Nullable Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
+        if (body instanceof ProblemDetail problem) {
+            URI type = problem.getType();
+            if (type == null || "about:blank".equals(type.toString())) {
+                HttpStatus known = HttpStatus.resolve(statusCode.value());
+                problem.setType(ProblemTypes.of(ProblemTypes.slugForStatus(statusCode.value(),
+                        known != null ? known.getReasonPhrase() : null)));
+            }
+            addCorrelationId(problem);
+        }
+        return super.createResponseEntity(body, headers, statusCode, request);
+    }
+
+    /** The id the CorrelationIdFilter put into the MDC for this request (it runs before every other filter). */
+    private static void addCorrelationId(ProblemDetail problem) {
+        String correlationId = MDC.get(CorrelationIds.MDC_KEY);
+        if (correlationId != null) {
+            problem.setProperty(CorrelationIds.PROBLEM_PROPERTY, correlationId);
+        }
     }
 }

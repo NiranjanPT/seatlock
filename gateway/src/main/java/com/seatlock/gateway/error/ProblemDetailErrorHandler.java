@@ -94,7 +94,7 @@ public class ProblemDetailErrorHandler implements ErrorWebExceptionHandler {
         body.setTitle(problem.title());
         body.setInstance(URI.create(exchange.getRequest().getPath().value()));
         if (correlationId != null) {
-            body.setProperty("correlationId", correlationId);
+            body.setProperty(CorrelationIds.PROBLEM_PROPERTY, correlationId);
         }
         // The filter adds its headers once the (here empty) chain completes, before the problem is written
         return secureHeaders.filter(exchange, ignored -> Mono.empty())
@@ -128,10 +128,11 @@ public class ProblemDetailErrorHandler implements ErrorWebExceptionHandler {
             if (status.is5xxServerError()) {
                 return internalError();
             }
-            // Framework messages can mention internals (class names, handler details): use a fixed text per status
+            // Framework messages can mention internals (class names, handler details): use a fixed text per status.
+            // The type follows the rule every service uses for its framework errors too (ProblemTypes.slugForStatus).
             HttpStatus known = HttpStatus.resolve(status.value());
             String title = known != null ? known.getReasonPhrase() : "Error";
-            String slug = status.value() == 404 ? "not-found" : title.toLowerCase().replace(' ', '-');
+            String slug = ProblemTypes.slugForStatus(status.value(), title);
             String detail = status.value() == 404 ? "No API resource at this path" : title;
             return new Problem(status, slug, title, detail, Map.of());
         }

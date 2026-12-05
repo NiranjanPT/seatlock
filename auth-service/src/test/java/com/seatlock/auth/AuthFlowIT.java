@@ -11,6 +11,7 @@ import com.seatlock.auth.config.JwtProperties;
 import com.seatlock.common.security.Role;
 import com.seatlock.common.security.jwt.AccessTokenClaims;
 import com.seatlock.common.security.jwt.JwtService;
+import com.seatlock.common.web.CorrelationIds;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
@@ -170,7 +171,8 @@ class AuthFlowIT extends AbstractIntegrationTest {
             assertThat(loginFailures() - failuresBefore).isEqualTo(2); // seatlock_auth_logins_total{outcome=failure}
 
             assertThat(wrongPassword).contains("urn:seatlock:problem:invalid-credentials");
-            // Identical apart from nothing: the caller cannot tell which emails exist
+            // Identical apart from nothing: the caller cannot tell which emails exist. Both requests send the same
+            // X-Correlation-Id, because every problem echoes the request's id.
             assertThat(unknownEmail).isEqualTo(wrongPassword);
         }
 
@@ -180,6 +182,7 @@ class AuthFlowIT extends AbstractIntegrationTest {
 
         private String loginFailureBody(String email, String password) {
             return client.post().uri("/api/v1/auth/login")
+                    .header(CorrelationIds.HEADER, "same-id-for-both-login-failures")
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(new LoginRequest(email, password))
                     .exchange()
