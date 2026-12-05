@@ -1695,3 +1695,137 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
   - The usual security headers.
 - **P14/P16:** `REFRESH_COOKIE_SECURE=true` wherever TLS terminates.
 - **Code splitting** (the bundle is 549 kB) once P9–P11 add pages: lazy-load the admin area.
+
+## P9 – Browse & details
+
+### Why, for interviews
+
+**The URL is the state**
+- **Everything the movies page shows is derived from the URL** (`/?q=dune&city=Pune&genre=Drama&page=2`); there is no
+  second copy in React state or a store. A link can be shared, a reload keeps the filters, and Back/Forward step
+  through them with no extra code. Bookmarkable state is also what the browser history is for.
+- **One place knows the format:** `browseParams.ts` parses (malformed values fall back to defaults: URLs get
+  hand-edited) and serialises (empty filters and page 1 are left out, so every state has exactly one URL). Pages
+  are 1-based in the URL for people, 0-based for the API.
+- **History hygiene:** a select change or Reset *pushes* an entry (Back undoes it); typed search *replaces* the
+  current one, so a search does not leave one entry per pause in typing. Pagination is a real `<Link>`, so every page
+  has its own URL.
+- **Debounce on the event, not on a value:** the search box calls a debounced function (300 ms) from `onChange`.
+  The common alternative, `useDebounce(value)` plus an effect that writes the URL, also fires when the URL changes
+  through Back, and pushes the old term straight back.
+- **The box follows Back/Forward** with React's "adjust state during render" pattern (compare with the previous prop
+  value, then set state), not an effect that syncs. It also remembers the term it last sent: when the URL changes to
+  exactly that, it is the box's own update arriving and the text is kept. Without that, a letter typed while the
+  update was in flight was overwritten. I found it as a test that failed about 1 run in 10 under load.
+- **`flushSync` for URL-driven controls.** React Router renders navigations in a transition. Until that commits, a
+  controlled `<select>` still shows the previous URL, and its next change builds on it. Under load, selecting a city
+  right after a search dropped the search term. Navigating with `flushSync: true` commits the URL change at once;
+  pagination links keep the default transition. React's rule behind it: updates to a controlled input's value must be
+  synchronous.
+
+**Query caching (TanStack Query)**
+- **Keys are data:** `['catalog', 'movies', {q, city, genre, language, page, size}]`, built by one `catalogKeys`
+  factory. Different filters = different cache entries; Back to a previous filter is instant from the cache. All keys
+  start with `['catalog']`, so after an admin write (P11) one `invalidateQueries({queryKey: ['catalog']})` refreshes
+  everything.
+- **`staleTime` per resource:** the catalog changes only through admin writes, so filter options and movie details
+  stay fresh for 5 min, search pages 60 s, showtimes 30 s (shows drop off as they start). Within that time a remount
+  makes no request at all.
+- **`keepPreviousData`** keeps the current page visible (dimmed, `aria-busy`) while the next one loads: no skeleton
+  flash on every page turn.
+- **Errors are handled once, centrally:** a `QueryCache.onError` shows one toast per failed fetch (after retries),
+  with the correlation id as "Ref" for bug reports. It skips 401 (the session flow handles it), 404 (pages render their
+  own not-found) and queries with `meta.silent`. Pages also render an inline error with the Ref and "Try again".
+  Retries: none on a 4xx (it will not fix itself), two on a 5xx or a network error.
+- **Two layers of cache, and that is fine:** the server caches in Redis (one key per filter combination, evicted by
+  admin writes), the browser in TanStack Query. The browser cache bounds how often a visitor asks; Redis bounds how
+  often the database is asked across all visitors.
+
+**Filter options come from the data**
+- `GET /api/v1/movies/filters` returns the distinct theatre cities and the movie genres and languages, de-duplicated
+  ignoring case (the search matches ignoring case) and sorted. A hard-coded list drifts from what admins enter. A list
+  built from the current results page would miss everything on other pages.
+- One small response that every visitor asks for, so it is cached under one Redis key, `movie-filters:v1` (decision 9),
+  and evicted after commit by movie and theatre writes. The eviction matrix in `CacheNames` documents who evicts what.
+
+**Time zones**
+- **Two kinds of time:**
+  - A show's start is an `Instant` (UTC on the wire).
+  - A release date and the `?date=` filter are a `LocalDate`, a calendar date with no zone.
+- **"Shows on 7 Dec" means 7 Dec in India.** Catalog turns the date into a UTC window in Asia/Kolkata. The browser
+  must use the same zone for "today", the date strip and the show times, or a visitor abroad (or a laptop on UTC)
+  sees the wrong day. `Intl.DateTimeFormat` with `timeZone: 'Asia/Kolkata'` does it with no date library.
+- **The edge that proves it:** a 00:30 IST show on 7 Dec is 19:00 UTC on the 6th. It belongs under Mon 7 Dec, which
+  is checked in unit tests and in a browser set to London time.
+- **Calendar dates never touch a zone:** "today in IST" comes from `en-CA` formatting (`YYYY-MM-DD`), the next days
+  from UTC-midnight arithmetic, and a release date is formatted in UTC. Parsing `'2026-12-05'` as local time is how a
+  date shows up as the 4th in America.
+- **Past shows are hidden twice:** the server filters `startTime > now`, but its answer may be cached (Redis 2 min,
+  browser 30 s) and the page may stay open. The client filters again against a `useNow()` clock that ticks every 30 s.
+  Render code cannot call `Date.now()` itself: React 19's purity lint rule, because a render must not depend on when
+  it runs.
+
+**Empty states are product states (decision 10)**
+- **"No movies yet":** no filters and nothing at all. A new system looks like this, so it says what happens next, and
+  admins get a link to the admin area.
+- **"No movies match these filters":** something is filtered and nothing matches. It offers a way back ("Show all
+  movies"). Mixing the two up would tell a user "nothing here" when the filters are the problem.
+- Also: a page past the last offers page 1; a day with no shows offers "Show all cities" or another date; an unknown
+  or malformed movie id shows "Movie not found" (a malformed one without asking the API).
+- Tests default to an empty catalog (MSW handlers in `setupServer(...)`), as the real system does.
+
+**Images and layout**
+- Posters use the stable `/api/v1/movies/{id}/poster` (a 302 to a short-lived presigned URL). The `<img>` never holds
+  an expiring URL, so a cached page never shows a broken image.
+- They sit in a fixed `aspect-ratio: 2/3` box with `width`/`height` attributes: no layout shift while they load
+  (measured: 0 shifts inside the grid). `loading="lazy"` except the details page's hero image.
+- A missing or failing poster (404, rate limit, storage down) becomes a placeholder with `role="img"` and a label.
+- **24 per page, not the API's 50:** 24 fills 1, 2, 3 and 4 columns evenly, and a page's poster requests stay under
+  the gateway's burst of 40 per client.
+
+**Accessibility**
+- Each card has one link, the title, stretched over the card with `::after`. A screen reader hears a short link name
+  instead of the whole card, and the card shows a focus ring with `:has(:focus-visible)`.
+- Filters are labelled form controls in a `role="search"` form. The date strip is a group of `aria-pressed` toggle
+  buttons. Showtimes sit under theatre (`region`) and screen (`group`) headings, so a link only needs "7:30 pm from
+  ₹180.00".
+
+### Likely questions (short model answers)
+1. **"Why keep filters in the URL instead of a store?"** The URL is the one piece of state the browser already shares,
+   persists and navigates. A store would need syncing in both directions, and the bugs live in that sync.
+2. **"How does your debounce interact with Back?"** The debounce is on the input event, not on a value-to-URL effect,
+   so URL changes from Back never trigger a write. The box adopts the new URL value during render. It ignores only
+   its own update arriving, so keystrokes typed meanwhile are kept.
+3. **"Why `flushSync`? Isn't that a performance smell?"** For a controlled input, it is the correct priority:
+   React keeps input updates synchronous. The navigation renders one small page, and without it the select acted on
+   a stale URL (reproduced under load). Page links keep transitions.
+4. **"What is `staleTime` vs `gcTime`?"** `staleTime`: how long data counts as fresh, with no refetch on mount.
+   `gcTime`: how long unused data stays in memory. Catalog data has a long staleTime; showtimes a short one.
+5. **"How do you avoid toasting the same error from three components?"** The toast hangs off the QueryCache, which
+   reports each failed fetch once, however many components use the query.
+6. **"A user in London opens the site at 23:00. What is 'today'?"** India's date, already the next day; the strip and
+   the times are formatted in Asia/Kolkata, matching the server's `?date=` meaning.
+7. **"Why does the filter endpoint de-duplicate ignoring case?"** The search matches ignoring case, so "pune" and
+   "Pune" are one filter value; offering both would be two options with the same result.
+8. **"What if the cache serves a show that has just started?"** The client filters it out against its own clock, which
+   ticks every 30 s. Booking also rejects holds on started shows (P3), so a stale button cannot sell a seat.
+
+### Gotchas
+- **`waitForLoadState('networkidle')` returns immediately after the first page load:** it is a page-lifecycle state,
+  not "wait for this fetch". My first Playwright run read lists before they re-rendered. Poll for the expected value
+  instead.
+- **Two flaky-looking tests were real races** (search box, `flushSync`), visible only with two test suites running at
+  once. A stress loop (20 runs in parallel pairs) is the check.
+- **React Router's `setSearchParams(prev => …)` is not "latest":** it hands you the params of the render that
+  created the setter.
+- **`vi.useFakeTimers({ toFake: ['Date'] })`** fakes only the clock: MSW, user-event and React keep real timers.
+- **eslint-plugin-react-hooks 7 rules met here:** `purity` (no `Date.now()` in render: `useNow`); `set-state-in-effect`
+  (so "adjust state during render"); `act(() => vi.advanceTimersByTime(…))` needs braces, because it returns a
+  thenable.
+
+### Follow-ups
+- **P10:** `/shows/:showId` gets only the id. The catalog show details are public, while the seat map (`GET
+  /shows/{id}/seats`) needs a token, so anonymous users see the show and a login link before the seat map loads.
+- **P12:** let the poster 302 carry `Cache-Control: private, max-age=<presign TTL minus a margin>` (today 5 min), so
+  browsers re-request `/poster` less often (fewer gateway hits and rate-limit tokens).
+- **Code splitting:** the bundle is 572 kB; lazy-load the admin area in P11.

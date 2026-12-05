@@ -180,6 +180,17 @@ make fe-build     # production bundle in frontend/dist
 - **Errors:** ProblemDetail `errors` go to the form fields, anything else to a toast showing `detail` and the
   request's correlation id.
 - **Starts empty** (decision 10): the movie and booking pages show empty states. Admins see the first-run order.
+- **Browse (`/`):** a 1–4 column grid of movie cards with city, genre and language filters (options from
+  `GET /api/v1/movies/filters`), a title search (debounced 300 ms) and 24 movies per page. The whole state is in the
+  URL (`/?q=dune&city=Pune&page=2`): shareable, kept on reload, and Back/Forward step through filter changes. Two
+  empty states: "No movies yet" (a new system; admins get a link to the admin area) and "No movies match these
+  filters" (with a reset).
+- **Movie details (`/movies/:id`):** poster (a placeholder when there is none or it fails to load), facts and
+  showtimes for 7 days. Dates and times are always India's (Asia/Kolkata, the catalog's zone), whatever the browser's
+  time zone. Showtimes are grouped theatre → screen, each with "from ₹<cheapest seat>", and link to `/shows/:id`
+  (the seat page from P10).
+- **Data layer:** one `catalogApi.ts` with types mirroring the backend DTOs, TanStack Query keys under `['catalog']`,
+  minutes of `staleTime` for rarely changing data, and one error toast (with the correlation Ref) per failed query.
 - **Stack:** Tailwind CSS 4, React Router 8, TanStack Query 5, Zustand 5, Axios, React Hook Form + Zod.
 - **Tooling notes:**
   - Versions are exact. TypeScript stays on 6.0 until typescript-eslint supports 7.
