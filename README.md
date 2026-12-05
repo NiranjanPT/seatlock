@@ -183,9 +183,7 @@ make fe-build     # production bundle in frontend/dist
 - **Stack:** Tailwind CSS 4, React Router 8, TanStack Query 5, Zustand 5, Axios, React Hook Form + Zod.
 - **Tooling notes:**
   - Versions are exact. TypeScript stays on 6.0 until typescript-eslint supports 7.
-  - jsdom stays on 29 because 30+ needs Node ≥ 24.15.
-  - The lock file is written by npm ≥ 11.21. Older npm 11 releases can write a lock that `npm ci` rejects, so run
-    `npx npm@11.21.3 install` (or update Node 24) when you change dependencies.
+  - Node ≥ 24.15 (jsdom 31 needs it); the lock file is written by the npm that comes with it (11.21.3).
 
 ## API gateway
 

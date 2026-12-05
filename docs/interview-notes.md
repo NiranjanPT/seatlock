@@ -1668,12 +1668,12 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 ### Gotchas
 - **Old npm 11 writes a lock file that `npm ci` rejects** ("Missing: ajv@6 from lock file"). @hookform/resolvers
   declares an optional `ajv ^8` peer next to ESLint's `ajv@6`. npm 11.21.3 writes a valid lock that 11.8 also
-  installs.
+  installs. Since P9 the local npm is 11.21.3 (Node 24.23), so no workaround is needed.
 - **Peer ranges lag behind majors:**
   - typescript-eslint supports TypeScript < 6.1, so TypeScript 6.0.
   - jsx-a11y declares ESLint ≤ 9, so its range is widened with `overrides` after checking that every a11y rule fires on
     ESLint 10.
-  - jsdom 30+ needs Node ≥ 24.15, so jsdom 29.
+  - jsdom 30+ needs Node ≥ 24.15, so jsdom 29 (jsdom 31 since P9, after updating Node to 24.23).
 - **MSW 3 renamed `onUnhandledRequest` to `onUnhandledFrame`.** React Router 8 drops `react-router-dom`: use
   `RouterProvider` from `react-router/dom`.
 - **jsx-a11y's `aria-role`** flagged `<RequireRole role="ADMIN">`, a component prop, not ARIA. Fixed with
