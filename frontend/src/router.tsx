@@ -77,6 +77,13 @@ const adminRoutes: RouteObject[] = [
         path: 'shows/:showId',
         lazy: async () => ({ Component: (await import('./pages/admin/shows/ShowEditPage')).ShowEditPage }),
       },
+      {
+        // The only page that imports Recharts: the chart library ships in this chunk alone
+        path: 'analytics',
+        lazy: async () => ({
+          Component: (await import('./pages/admin/analytics/AnalyticsPage')).AnalyticsPage,
+        }),
+      },
     ],
   },
 ];
