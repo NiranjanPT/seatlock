@@ -6,8 +6,9 @@ guarantees a seat can never be sold twice, even under heavy concurrent load.
 
 ## Backend complete (P0–P7)
 
-The five backend services are done, tested (about 550 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
-Mailpit) and operable. The React frontend, CI/CD and deployment follow (P8+).
+The five backend services are done, tested (about 640 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
+Mailpit) and operable. The React frontend has its shell and authentication (P8, [below](#frontend)); browsing,
+booking and the admin screens, CI/CD and deployment follow (P9+).
 
 ```
 client ──► gateway :8080  JWT check, rate limits (Redis), CORS, security headers, correlation ids, Swagger UI
@@ -44,6 +45,7 @@ Then:
   movie + poster, show), then the user flow (register → book → cancel), analytics and tokens.
 - **End-to-end check:** `make smoke` ([`scripts/smoke.sh`](scripts/smoke.sh)). It creates its own data, books and
   cancels, then cleans up; exit code 0 means everything passed.
+- **The web app:** `make fe-install` once, then `make fe-dev` → http://localhost:5173 (needs Node 24).
 
 ## Architecture
 
@@ -69,7 +71,7 @@ Object storage: MinIO locally, AWS S3 in the cloud (movie posters)
 | `catalog-service` | 8082 | Movies, theatres, screens, shows, seat layouts, posters |
 | `booking-service` | 8083 | Seat holds, checkout saga, live seat updates |
 | `notification-service` | 8084 | Booking emails from Kafka events |
-| `frontend` | 5173 | React SPA *(coming soon)* |
+| `frontend` | 5173 | React SPA (Vite dev server; proxies `/api` and `/ws` to the gateway, see [Frontend](#frontend)) |
 
 ## Local quick start
 
@@ -152,6 +154,39 @@ notification-service (`./mvnw -pl notification-service spring-boot:run`) reads `
 `REDIS_HOST`/`REDIS_PORT`, `MAIL_HOST`/`MAIL_PORT` (default `localhost:1025`, Mailpit; the inbox is at
 http://localhost:8025), `MAIL_FROM` and `MAIL_DISPLAY_ZONE` (`Asia/Kolkata`).
 
+## Frontend
+
+React 19 + TypeScript (strict) + Vite, in [`frontend/`](frontend). Node 24 (`frontend/.nvmrc`).
+
+```bash
+make fe-install   # npm ci: the exact tree from package-lock.json
+make fe-dev       # http://localhost:5173 (with `make run` for the backend)
+make fe-lint      # ESLint (incl. jsx-a11y), Prettier check, TypeScript type check
+make fe-test      # Vitest + React Testing Library + MSW, coverage in frontend/coverage/lcov.info
+make fe-build     # production bundle in frontend/dist
+```
+
+- **Same origin, no CORS:** the app only calls relative `/api/...` URLs. Vite forwards `/api` and `/ws` to the
+  gateway on :8080, keeping the browser's `Host`, so the gateway sees a same-origin request. nginx does the same in
+  containers (P12). An ESLint rule rejects absolute `http://localhost` URLs in the code.
+- **Auth in the browser:**
+  - The refresh token is an HttpOnly cookie (see [Authentication](#authentication)).
+  - The access token lives only in memory (Zustand), never in localStorage.
+  - On load, one silent refresh restores the session.
+  - On a 401 the Axios interceptor refreshes **single-flight**: one refresh for all concurrent requests in a tab, and
+    across tabs serialised with the Web Locks API, so two tabs never present the same rotated token. It then retries
+    the request once.
+  - A logout is broadcast to the other tabs (BroadcastChannel).
+- **Errors:** ProblemDetail `errors` go to the form fields, anything else to a toast showing `detail` and the
+  request's correlation id.
+- **Starts empty** (decision 10): the movie and booking pages show empty states. Admins see the first-run order.
+- **Stack:** Tailwind CSS 4, React Router 8, TanStack Query 5, Zustand 5, Axios, React Hook Form + Zod.
+- **Tooling notes:**
+  - Versions are exact. TypeScript stays on 6.0 until typescript-eslint supports 7.
+  - jsdom stays on 29 because 30+ needs Node ≥ 24.15.
+  - The lock file is written by npm ≥ 11.21. Older npm 11 releases can write a lock that `npm ci` rejects, so run
+    `npx npm@11.21.3 install` (or update Node 24) when you change dependencies.
+
 ## API gateway
 
 Clients talk only to the gateway on **:8080** (Spring Cloud Gateway, WebFlux). It routes by path and never exposes a
@@ -175,8 +210,10 @@ service's internal API:
   `POST` login/register 10/min per IP; `POST` holds and checkout 2/s per user. Over the limit → 429 ProblemDetail
   with `Retry-After`; `X-RateLimit-Remaining` on every response.
 - **CORS** for `CORS_ALLOWED_ORIGINS` (default `http://localhost:5173`, keep it equal to booking's
-  `WS_ALLOWED_ORIGINS`). Request bodies are limited to 1 MB (413). Every response, including the gateway's own
-  401/404/413/429/503/504, carries `X-Content-Type-Options`, `X-Frame-Options`, a CSP and friends.
+  `WS_ALLOWED_ORIGINS`), without credentials. The SPA itself needs no CORS: it is served from the API's origin.
+  `X-Auth-Client` is deliberately not an allowed header, so other sites can never use the refresh cookie endpoints.
+  Request bodies are limited to 1 MB (413). Every response, including the gateway's own 401/404/413/429/503/504,
+  carries `X-Content-Type-Options`, `X-Frame-Options`, a CSP and friends.
 - **Errors** are `application/problem+json`: a backend that is down → 503, one that is too slow → 504.
 - **`X-Correlation-Id`:** kept if the client sends a valid one, otherwise generated, then forwarded, returned and
   logged.
@@ -197,6 +234,18 @@ Metrics: `spring_cloud_gateway_requests_seconds{routeId, httpStatusCode}`. Desig
 - `POST /api/v1/auth/logout` revokes the session's refresh tokens. Access tokens already issued stay valid until
   they expire (at most 15 minutes): that is the trade-off for stateless verification.
 - Every error is an RFC 7807 `application/problem+json` body; clients branch on its `type`.
+
+**Two client modes** on the same endpoints (CLAUDE.md decision 11):
+
+| | API mode (default: curl, scripts, `docs/api.http`) | Browser mode (`X-Auth-Client: web`, the React app) |
+|---|---|---|
+| login / refresh answer | `accessToken` **and** `refreshToken` in the JSON body | `accessToken` only; the refresh token is set as a cookie |
+| refresh / logout read the token from | the JSON body `{"refreshToken": …}` | the cookie (no body) |
+| logout | revokes | revokes and deletes the cookie (`Max-Age=0`) |
+
+The browser cookie: `seatlock_refresh`, `HttpOnly; SameSite=Strict; Path=/api/v1/auth; Max-Age=604800`, plus `Secure`
+when `REFRESH_COOKIE_SECURE=true` (default `false` for plain http://localhost; set it wherever the site uses TLS).
+Without the header, a cookie is ignored. That and `SameSite=Strict` make the cookie useless for CSRF.
 
 ## Catalog
 

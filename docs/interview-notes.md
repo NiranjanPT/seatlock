@@ -1535,7 +1535,8 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 - `/register` answers 409 for a taken email, so registration reveals which emails exist. It is rate-limited; most
   sites accept this.
 - No per-account lockout: rate limiting is by IP at the gateway.
-- The refresh token travels in the JSON body, not an httpOnly cookie (decided in P8).
+- ~~The refresh token travels in the JSON body, not an httpOnly cookie (decided in P8).~~ **Resolved in P8:** browser
+  clients get it as an HttpOnly cookie; API clients keep the body (see "P8 – Frontend & auth").
 - `GET /theatres` is unpaginated, and title search has no trigram index: the data is small.
 
 ### Gotchas
@@ -1546,7 +1547,151 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 
 ### Follow-ups
 - Stretch: show-cancellation saga (`show.cancelled`).
-- P8: single-flight token refresh across tabs.
+- ~~P8: single-flight token refresh across tabs.~~ Done in P8 (one shared promise per tab + Web Locks across tabs).
 - P12: `correlationId` and typed problem types in every service's ProblemDetail (skipped here, D2); set
   `S3_PUBLIC_ENDPOINT` for containerised catalog.
 - P16: bucket lifecycle rule for unconfirmed poster uploads.
+
+## P8 – Frontend & auth
+
+### Why, for interviews
+
+**Where the tokens live in the browser**
+- **The threat that decides it is XSS.** Any script running on the page, injected or from a compromised dependency,
+  can read localStorage, sessionStorage, JavaScript variables and non-HttpOnly cookies. A refresh token lasts 7 days;
+  stolen, it means a week of access from anywhere.
+- **The refresh token goes in an HttpOnly cookie,** which scripts cannot read at all; the browser only attaches it.
+  The attributes narrow it further:
+  - `SameSite=Strict`: never sent on a request started by another site.
+  - `Path=/api/v1/auth`: it only reaches login/refresh/logout, never the rest of the API.
+  - `Max-Age` = the token's own 7 days.
+  - `Secure` behind TLS (`REFRESH_COOKIE_SECURE`; off for plain http://localhost).
+- **The access token stays in memory only** (a Zustand store, no `persist`).
+  - It is still reachable by XSS while the tab is open, but it lives 15 minutes and dies with the tab.
+  - After a reload, one silent refresh with the cookie restores the session.
+  - **The main mitigation for what is left is a strict Content-Security-Policy** (P12 nginx: `script-src 'self'` and
+    friends), which stops injected scripts from running at all.
+- **Why not put the access token in a cookie too?**
+  - Then every API call would carry an ambient credential, and the whole API would need CSRF protection.
+  - With a bearer header that a foreign page cannot add, CSRF has nothing to ride on. Only the three auth endpoints
+    see a cookie, and they are protected below.
+
+**One API, two client modes (decision 11)**
+- `X-Auth-Client: web` selects browser mode: login/refresh set the cookie and leave `refreshToken` out of the body,
+  and refresh/logout read the cookie. Without the header, nothing changes: curl, `scripts/smoke.sh`, `docs/api.http`
+  and future mobile or service clients keep the JSON body.
+- **Implementation:** separate handler methods with `@PostMapping(headers = "X-Auth-Client=web")`. Spring MVC prefers
+  the more specific mapping. The old handlers are byte-for-byte unchanged, which is an easy argument that nothing
+  regressed.
+- **The header is also the CSRF defence for the cookie:**
+  - A cross-site HTML form cannot set custom headers.
+  - A cross-site `fetch` with one needs a CORS preflight, and the gateway refuses it (`X-Auth-Client` is not an
+    allowed header; `CorsIT` pins that).
+  - A request without the header lands in API mode, which never reads cookies (`WebAuthFlowIT` pins that).
+  - Add `SameSite=Strict` on top. And even a forged refresh would be useless: the new token comes back in a response
+    the attacker's page cannot read.
+  - So no CSRF tokens, and `csrf().disable()` stays, with the reason written in `SecurityConfig`.
+- A separate `WebTokenResponse` record (no `refreshToken` field) instead of a nullable field means the token cannot
+  leak into the body through a mapping slip.
+
+**Same origin: the dev proxy and, later, nginx**
+- The app only calls relative `/api/...` URLs. Vite (dev) and nginx (containers, P12) forward `/api` and `/ws` to the
+  gateway.
+- **For the browser everything is one origin:**
+  - No CORS preflights.
+  - No `Access-Control-Allow-Credentials`.
+  - The cookie is first-party, and `SameSite=Strict` just works.
+- `changeOrigin: false` keeps the browser's `Host`. The gateway then sees `Origin == Host`, so it doesn't treat the
+  request as CORS at all (`AuthCookieIT` pins that).
+- CORS stays configured for genuinely cross-origin callers, without credentials.
+
+**Single-flight refresh, in a tab and across tabs**
+- **Refresh tokens rotate and are single-use** (P1). Reuse detection revokes the whole session when an already rotated
+  token comes back, because that is how a stolen copy shows itself. So the client must never present the same refresh
+  token twice.
+- **In one tab:** the access token expires and the next screen fires 3 requests, so 3 × 401. A naive interceptor
+  refreshes 3 times, and the 2nd and 3rd present a token the 1st just rotated.
+  - The fix is one module-level `inFlight` promise: every 401 awaits the same refresh, then each request is retried
+    once with the new token.
+  - Test: 3 parallel 401s → exactly 1 refresh call, all 3 retried. The refresh handler waits until all 3 were
+    rejected, so the test is deterministic. With the dedup removed, the test fails with 3 calls.
+- **Across tabs:** each tab is its own JavaScript world, but they share the cookie jar, so two tabs refreshing at once
+  present the same cookie.
+  - `navigator.locks.request('seatlock-token-refresh', …)` is one mutex per origin, across tabs. Tab B waits until
+    tab A's response, and with it the rotated cookie, has arrived, then presents the new cookie.
+  - Each tab still gets its own access token; there is no need to share it.
+- **Proof:**
+  - Measured with curl through the proxy: two parallel refreshes with one cookie → 200 + 401 ("already used").
+  - Headless Chromium, two tabs loading at the same moment: 5 rounds, all refreshes 200. With Web Locks disabled
+    (control run): a 401 in round 3, i.e. one tab logged out.
+- **Why not BroadcastChannel alone?** It only sends messages; it can't make tab B wait for tab A. A homemade
+  "leader tab" protocol over it has races of its own. Web Locks is the browser primitive for exactly this.
+  BroadcastChannel is still used for what it is good at: telling other tabs "logged out".
+- **Failures:** a refresh 401 is definitive, so the store is cleared and the route guard sends the user to
+  `/login?next=<page>`. A network error or 5xx says nothing about the session, so it is kept.
+- **A failed web refresh leaves the cookie alone** (no `Max-Age=0` on 401): a late 401 from a lost race must not
+  delete the newer cookie the winner just set.
+
+**Smaller decisions worth naming**
+- **Route guards are UX, not security:** every rule is enforced again by the gateway and the services (decision 6).
+  RequireRole renders a 403 page rather than redirecting, so the user understands what happened.
+- **Open-redirect guard:** `next` must start with `/` and not `//` or `/\`. Otherwise
+  `/login?next=//evil.example` would turn our login page into a phishing springboard.
+- **Correlation ids end to end:**
+  - The client creates a new `X-Correlation-Id` per request.
+  - Error toasts show it with a copy button.
+  - It is read from the ProblemDetail body (the gateway's errors), else the response header, else the id we sent.
+  - A user's screenshot then finds the request in every service's log.
+- **Client validation mirrors the server's** (email ≤ 254, name ≤ 100, password 8 characters to **72 UTF-8 bytes**,
+  BCrypt's limit). The server's 400 `errors` map still lands on the same fields, because the server is the authority.
+- **`getValidAccessToken()`** (the token if valid for > 30 s, else the single-flight refresh) is ready for P10's STOMP
+  client: a WebSocket authenticates once at CONNECT, so every reconnect needs a fresh token.
+
+### Likely questions (short model answers)
+1. **"Why not localStorage? Everyone does it."** Anything in localStorage is one XSS away from being exfiltrated and
+   outlives the tab. HttpOnly makes the long-lived token unreadable to scripts; the short-lived one lives in memory.
+   It is defence in depth, together with a CSP.
+2. **"Doesn't a cookie bring CSRF back?"** Only for the three auth endpoints that read it. They need a custom header
+   (impossible for forms, preflight-refused cross-origin), the cookie is `SameSite=Strict`, and a forged refresh's
+   answer is unreadable to the attacker.
+3. **"What happens when 10 requests get a 401 at once?"** One refresh; all 10 await the same promise and retry once
+   with the new token. A second 401 on a retry goes to the caller (no loops).
+4. **"And with two tabs?"** Web Locks serialise the refreshes, so the second tab presents the rotated cookie, not the
+   stale one. Without the lock, reuse detection would revoke the session; I reproduced that as a control.
+5. **"How do you log out every tab?"** The server revokes the session and deletes the cookie (shared by all tabs);
+   a BroadcastChannel message makes the other tabs drop their in-memory token immediately.
+6. **"Why a dev proxy instead of enabling CORS?"** Production is same-origin behind nginx anyway. The proxy makes dev
+   identical: same cookie rules, no credentials over CORS, no preflights, relative URLs only.
+7. **"Access token in memory, so a reload logs me out?"** No: on load the app does one silent refresh with the cookie
+   and shows a loading state meanwhile. StrictMode's double effect still sends one request, thanks to single-flight.
+
+### Gotchas
+- **Old npm 11 writes a lock file that `npm ci` rejects** ("Missing: ajv@6 from lock file"). @hookform/resolvers
+  declares an optional `ajv ^8` peer next to ESLint's `ajv@6`. npm 11.21.3 writes a valid lock that 11.8 also
+  installs.
+- **Peer ranges lag behind majors:**
+  - typescript-eslint supports TypeScript < 6.1, so TypeScript 6.0.
+  - jsx-a11y declares ESLint ≤ 9, so its range is widened with `overrides` after checking that every a11y rule fires on
+    ESLint 10.
+  - jsdom 30+ needs Node ≥ 24.15, so jsdom 29.
+- **MSW 3 renamed `onUnhandledRequest` to `onUnhandledFrame`.** React Router 8 drops `react-router-dom`: use
+  `RouterProvider` from `react-router/dom`.
+- **jsx-a11y's `aria-role`** flagged `<RequireRole role="ADMIN">`, a component prop, not ARIA. Fixed with
+  `ignoreNonDOM`.
+
+### Follow-ups
+- **Refresh reuse grace window (open item):**
+  - The problem: if the refresh response is lost after the server rotated (tab closed mid-request, network drop), the
+    browser keeps the old cookie. The next refresh then counts as reuse, the family is revoked and the user is logged
+    out.
+  - The industry fix: accept the *immediately previous* token for about 10–30 s after its rotation, and answer with
+    the current one, or a re-rotation.
+  - Worth doing before real traffic; it needs a `rotated_at` check in `TokenService.rotate`.
+- **P10:** the STOMP client calls `getValidAccessToken()` in `beforeConnect`.
+- **P12, nginx in front of the SPA:**
+  - SPA history fallback; `/api` and `/ws` proxied to the gateway with `Host` preserved.
+  - A strict CSP: `default-src 'self'; script-src 'self'; connect-src 'self'` (ws/wss same origin);
+    `img-src 'self' blob: data:` + the S3/MinIO public endpoint; `frame-ancestors 'none'`.
+  - The usual security headers.
+- **P14/P16:** `REFRESH_COOKIE_SECURE=true` wherever TLS terminates.
+- **Code splitting** (the bundle is 549 kB) once P9–P11 add pages: lazy-load the admin area.

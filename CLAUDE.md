@@ -91,6 +91,13 @@ container memory modest.
 10. **No seed/demo data in any environment, including local.** Every environment starts empty except the bootstrap admin
     (`ADMIN_EMAIL`/`ADMIN_PASSWORD`), who creates theatre → screen + seat layout → movie + poster → show via the API.
     Tests, `scripts/smoke.sh`, Playwright and k6 create their own data via the API and clean it up. Approved 4 Dec 2026 (P7).
+11. **Browser auth = HttpOnly refresh cookie + in-memory access token, same origin.** With header `X-Auth-Client: web`,
+    auth's login/refresh set the refresh token as cookie `seatlock_refresh` (HttpOnly, SameSite=Strict,
+    Path=/api/v1/auth, Max-Age = refresh TTL, `Secure` from `REFRESH_COOKIE_SECURE`) and leave it out of the body;
+    refresh/logout read the cookie. Without the header (API mode) nothing changes and cookies are ignored. The SPA keeps
+    the access token in memory only, refreshes single-flight (one shared promise per tab + Web Locks across tabs) and is
+    served from the API's origin (Vite proxy locally, nginx in containers: relative `/api` URLs, no CORS). Approved
+    5 Dec 2026 (P8).
 
 ## Conventions
 - Package root `com.seatlock.<service>`; layers: `api` (controllers, DTOs) / `domain` / `service` / `repository` / `config`.
