@@ -49,7 +49,7 @@ Object storage: MinIO locally, AWS S3 in the cloud (movie posters)
 
 Local infra (`docker-compose.yml` at repo root): PostgreSQL 5432, Redis 6379, Kafka 9092 (KRaft, single node),
 Kafka UI 8086, Mailpit SMTP 1025 / UI 8025, MinIO 9002 (API) / 9003 (console).
-**Do not use ports 8090, 8091, 9000** (Jenkins, Nexus, SonarQube run there). The host has 16 GB RAM — keep
+**Do not use ports 8090, 8091, 8092, 9000** (Jenkins, Nexus UI, Nexus Docker registry, SonarQube run there). The host has 16 GB RAM — keep
 container memory modest.
 
 ## Domain rules (must be implemented exactly)
@@ -98,6 +98,11 @@ container memory modest.
     the access token in memory only, refreshes single-flight (one shared promise per tab + Web Locks across tabs) and is
     served from the API's origin (Vite proxy locally, nginx in containers: relative `/api` URLs, no CORS). Approved
     5 Dec 2026 (P8).
+12. **CI publishes to Nexus; Trivy gates on fixable CRITICAL.** Maven artifacts (snapshots on main, releases on tags
+    `vX.Y.Z`) and the six images go to the local Nexus (`localhost:8092/seatlock/<name>:<sha>` + `:main-latest` /
+    `:<version>`); ECR follows in P16. Trivy fails the build only on CRITICAL with a fix available (HIGH/unfixed are
+    reported), Dependency-Check at CVSS >= 9; ignores/suppressions only with a written reason. Two SonarQube projects
+    (`seatlock-backend`, `seatlock-frontend`) on the gate "SeatLock way". Approved 6 Dec 2026 (P13).
 
 ## Conventions
 - Package root `com.seatlock.<service>`; layers: `api` (controllers, DTOs) / `domain` / `service` / `repository` / `config`.
@@ -112,18 +117,28 @@ container memory modest.
 - Commit in small steps with Conventional Commits (`feat(booking): ...`).
 
 ## CI/CD facts (used by Jenkinsfile / Helm / Terraform)
-- Jenkins (Docker, localhost:8090) → multibranch job `seatlock`, Shared Library name `seatlock-lib` (branch `main`).
-- Build agents: `maven:3-eclipse-temurin-25`, `node:24`. Jenkins container has Docker CLI + AWS CLI.
-- Inside Jenkins network: SonarQube `http://sonarqube:9000` (server name `sonar`), Nexus `http://nexus:8081`
-  (`maven-releases`, `maven-snapshots`, `maven-public`). Maven settings live in `ci/settings.xml`.
-- Jenkins credential IDs: `github-creds`, `sonar-token`, `nexus-creds`, `aws-access-key-id`,
-  `aws-secret-access-key`, `nvd-api-key`, `dockerhub-creds`, `slack-token` (channel `#seatlock-ci`).
+- Dev tools as code in `devtools/` (compose project `seatlock-devtools`, network `seatlock-devtools`; `make devtools-up`;
+  one-time secrets: `scripts/ci-bootstrap.md`). Jenkins and Nexus reuse the volumes of the old `~/devops-tools` setup.
+- Jenkins `seatlock/jenkins:2.580.3` (127.0.0.1:8090, plugins pinned in `devtools/jenkins/plugins.txt`, JCasC in
+  `devtools/jenkins/casc/casc.yaml`, 1 executor) → multibranch job `seatlock` (scan every 2 min, no webhook), Shared
+  Library `seatlock-lib` = repo `seatlock-jenkins-lib` (the Jenkinsfile pins a tag), job `seatlock-jenkins-lib` tests it.
+- Build agents (containers on the controller, docker.sock): `maven:3.9.16-eclipse-temurin-25`,
+  `node:24.23.0-alpine3.25`, `sonarsource/sonar-scanner-cli:12.5.0.4351_8.5.0`, Trivy `aquasec/trivy:0.76.2` by digest.
+  Jenkins container has Docker CLI + AWS CLI.
+- Inside the network: SonarQube `http://sonarqube:9000` (server name `sonar`, Community 26.12 on PostgreSQL), Nexus
+  `http://nexus:8081` (`maven-releases`, `maven-snapshots`, `maven-central`, `maven-public`; Docker hosted
+  `seatlock-docker` on `localhost:8092`). Maven settings = Jenkins managed config file `seatlock-maven-settings`
+  (mirror → maven-public, credentials injected from `nexus-deploy`; no settings.xml with passwords in git).
+- Jenkins credential IDs: `github-creds`, `nexus-deploy` (Nexus user `seatlock-ci`), `sonar-token` (user
+  `jenkins-ci`), `sonar-webhook-secret`, `nvd-api-key`, `slack-token` (channel `#seatlock-ci`); for P16:
+  `aws-access-key-id`, `aws-secret-access-key`; unused: `nexus-creds` (Nexus admin), `dockerhub-creds`.
 - AWS region **ap-southeast-2**, account 969788248493.
   ECR: `969788248493.dkr.ecr.ap-southeast-2.amazonaws.com/seatlock/{gateway,auth-service,catalog-service,booking-service,notification-service,frontend}`.
   Terraform state bucket `seatlock-tfstate-969788248493`; EC2 key pair `seatlock-key`.
-- Pipeline stages: checkout → build & unit test → SonarQube + quality gate → OWASP Dependency-Check
-  (NVD key) → publish JARs to Nexus → Docker build → Trivy (fail on CRITICAL) → push to ECR →
-  update image tag in `seatlock-gitops` → (main) manual approval for prod → Slack notify.
+- Pipeline stages (P13): checkout & version → [backend unit tests ∥ frontend] → backend ITs → [SonarQube backend +
+  gate, frontend + gate ∥ OWASP Dependency-Check] → publish Maven to Nexus (main/tags) → Docker build → Trivy (fail on
+  fixable CRITICAL) → push to Nexus (main/tags) → reports, summary, Slack. Still to come: update the image tag in
+  `seatlock-gitops` + a manual prod approval (P14), push to ECR (P16).
 - Kubernetes: local **minikube** (ingress + metrics-server, ArgoCD in `argocd`, kube-prometheus-stack
   release `monitoring` in `monitoring`); AWS: k3s on EC2 (default) and optional EKS, both via Terraform.
 

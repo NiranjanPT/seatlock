@@ -1,0 +1,88 @@
+# CI bootstrap: one-time steps by hand
+
+The dev tools (Jenkins, SonarQube + PostgreSQL, Nexus) are defined in `devtools/` and configured as code
+(`devtools/jenkins/casc/casc.yaml`, the provisioning scripts). Secrets are the exception: they never go into git, so
+these steps are done once by hand. Nothing here is needed again after a restart (`make devtools-down` / `-up`).
+
+## 0. Start the dev tools
+```bash
+cp devtools/.env.example devtools/.env    # then edit: DOCKER_GID (getent group docker | cut -d: -f3) and
+                                          # SONAR_DB_PASSWORD (openssl rand -hex 24)
+make devtools-up                          # Jenkins :8090, SonarQube :9000, Nexus :8091 (+ Docker registry :8092)
+make devtools-status
+```
+While a pipeline runs, keep only the dev tools up: `make infra-down` (volumes are kept; CI does not need the infra,
+its ITs start their own containers with Testcontainers), no app containers, n8n and minikube stopped.
+
+## 1. Nexus (http://localhost:8091)
+The admin password was already changed from the initial one (the first setup in `~/devops-tools`).
+```bash
+devtools/nexus/provision.sh
+```
+It asks for the admin password and two new passwords:
+- `seatlock-ci`: Jenkins deploys Maven artifacts and pushes images with it;
+- `seatlock-pull`: read-only Docker pulls (the Kubernetes pull secret in P14).
+
+It sets up:
+- the Docker Bearer Token realm;
+- the Maven repositories: `maven-central`, `maven-releases`, `maven-snapshots` and the `maven-public` group;
+- `seatlock-docker`, a Docker hosted repository on `127.0.0.1:8092`;
+- the two roles and users;
+- three housekeeping tasks.
+
+It is idempotent: a re-run also rotates both passwords.
+
+## 2. SonarQube (http://localhost:9000)
+1. Log in as `admin` / `admin`. SonarQube forces a new password: choose one and keep it in your password manager.
+2. Run:
+   ```bash
+   devtools/sonar/provision.sh
+   ```
+   It asks for the admin password (or an admin token `squ_...`). It creates:
+   - the quality gate **SeatLock way** (the default gate);
+   - the projects `seatlock-backend` and `seatlock-frontend`;
+   - the user `jenkins-ci` (Execute Analysis + Create Projects) with a global analysis token;
+   - the webhook `jenkins` → `http://jenkins:8080/sonarqube-webhook/`, with a secret.
+
+   The token and the webhook secret are written to `devtools/.secrets/` (git-ignored, mode 600).
+
+## 3. Jenkins credentials (http://localhost:8090 → Manage Jenkins → Credentials → System → Global)
+The pipeline expects exactly these IDs. Kind and value for each:
+
+| ID | Kind | Value | Status |
+|---|---|---|---|
+| `github-creds` | Username with password | GitHub user + a personal access token (read access to both repos) | exists |
+| `nexus-deploy` | Username with password | `seatlock-ci` + the password from step 1 | **new** |
+| `sonar-token` | Secret text | contents of `devtools/.secrets/sonar-token` | **update** (the old one was for the H2 SonarQube) |
+| `sonar-webhook-secret` | Secret text | contents of `devtools/.secrets/sonar-webhook-secret` | **new** |
+| `nvd-api-key` | Secret text | NVD API key (https://nvd.nist.gov/developers/request-an-api-key) | exists |
+| `slack-token` | Secret text | Slack bot token for workspace `niranjan-devops` (channel `#seatlock-ci`) | exists |
+
+Then delete the two files:
+```bash
+shred -u devtools/.secrets/sonar-token devtools/.secrets/sonar-webhook-secret
+```
+
+The other existing IDs (`aws-access-key-id`, `aws-secret-access-key`, `dockerhub-creds`) are not used by P13. Keep
+them (ECR push in P16). The `nexus-creds` credential (Nexus **admin**) is also unused now: the pipeline only uses the
+deploy user. You can delete it.
+
+## 4. Optional: an API token for scripted checks
+Jenkins → your user → Security → API Token → "Add new token". Put it into `devtools/.env` (git-ignored):
+```
+JENKINS_USER=<your user>
+JENKINS_API_TOKEN=<token>
+```
+It lets scripts (and Claude Code) start builds and read stage times through the REST API. Revoke it when P13 is done.
+
+## Why there is no webhook from GitHub
+GitHub cannot reach a laptop behind NAT. The multibranch job `seatlock` scans the repository every 2 minutes instead
+(`periodicFolderTrigger`, casc.yaml). It builds every new commit of every branch; a release tag is built by hand.
+
+## Security trade-off, said out loud
+Jenkins gets the host's `/var/run/docker.sock` (and so do its agent containers): whoever can run a pipeline here
+controls the Docker daemon, which means root on this laptop. That is acceptable only for a single-user laptop. A real
+setup uses ephemeral agents without the socket: Kubernetes agents, rootless BuildKit or a remote builder.
+
+The Testcontainers ITs publish their throwaway Postgres/Redis/Kafka/MinIO/Mailpit ports on the host, on random high
+ports, only while the build runs: Ryuk removes them when the test JVM ends, including after an aborted build.
