@@ -15,10 +15,10 @@ GIT_SHA ?= $(shell git rev-parse --short HEAD)$(shell git diff --quiet HEAD -- |
 VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<version>\(.*\)</version>.*:\1:p;}' pom.xml)
 
 .PHONY: help infra-up infra-down infra-ps build test run stop status smoke fe-install fe-dev fe-lint fe-test fe-build \
-        images app-guard app-up app-down app-logs app-ps
+        images app-guard app-up app-down app-logs app-ps devtools-up devtools-down devtools-status
 
 help: ## List the available targets
-	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 # Create the local, git-ignored .env from the template the first time only (never overwrites your edits)
 .env:
@@ -49,7 +49,7 @@ run: ## Start all five services from their JARs (after `make build`); logs in .r
 stop: ## Stop the services started by `make run` (SIGTERM: graceful shutdown)
 	scripts/run-local.sh stop
 
-status: ## Infra containers, app containers (with health) and local JVMs
+status: ## Infra containers, app containers, local JVMs and the dev tools (with health)
 	@scripts/status.sh
 
 smoke: ## End-to-end smoke test (admin from .env); default the gateway :8080, containers: BASE_URL=http://localhost:8088
@@ -97,3 +97,20 @@ app-logs: ## Follow the app containers' logs (one service: make app-logs S=booki
 
 app-ps: ## Show the app containers and their health
 	$(COMPOSE_APP) ps -a $(APP_SERVICES)
+
+# ---- Dev tools (devtools/docker-compose.yml: Jenkins, SonarQube + PostgreSQL, Nexus; first-time setup in
+#      scripts/ci-bootstrap.md). Separate compose project; Jenkins and Nexus reuse the volumes of ~/devops-tools.
+
+DEVTOOLS := $(COMPOSE) -f devtools/docker-compose.yml
+
+devtools/.env:
+	@echo "devtools/.env is missing: copy devtools/.env.example and fill it in (scripts/ci-bootstrap.md)" >&2; exit 1
+
+devtools-up: devtools/.env ## Build the Jenkins image if needed, start Jenkins, SonarQube, Nexus and wait until healthy
+	$(DEVTOOLS) up -d --build --wait
+
+devtools-down: ## Stop and remove the dev-tool containers (every volume is kept; never -v)
+	$(DEVTOOLS) down
+
+devtools-status: ## Show the dev-tool containers and their health
+	$(DEVTOOLS) ps -a

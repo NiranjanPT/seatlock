@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
-# `make status`: everything SeatLock runs on this machine, in three groups.
+# `make status`: everything SeatLock runs on this machine, in four groups.
 #   1. infra containers (docker-compose.yml) with their health
 #   2. app containers (docker-compose.app.yml) with their health, if any exist
 #   3. the local JVMs started by `make run` (scripts/run-local.sh)
+#   4. the dev tools (devtools/docker-compose.yml: Jenkins, SonarQube, Nexus) with their health
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.app.yml)
+DEVTOOLS_COMPOSE=(docker compose -f devtools/docker-compose.yml)
 INFRA=(postgres redis kafka kafka-ui mailpit minio)
 APP=(gateway auth-service catalog-service booking-service notification-service web)
+DEVTOOLS=(jenkins sonarqube sonar-db nexus)
 
 # One line per service: name, state and health (e.g. "running (healthy)"), and the published port if any
+# show <compose-array-name> <service>...
 show() {
+  local -n compose="$1"; shift
   local found=0 svc line
   for svc in "$@"; do
-    line="$("${COMPOSE[@]}" ps -a --format '{{.State}}|{{.Health}}|{{.Ports}}' "$svc" 2>/dev/null | head -1 || true)"
+    line="$("${compose[@]}" ps -a --format '{{.State}}|{{.Health}}|{{.Ports}}' "$svc" 2>/dev/null | head -1 || true)"
     if [[ -z "$line" ]]; then
       continue
     fi
@@ -27,10 +32,13 @@ show() {
 }
 
 echo "Infra containers (docker-compose.yml)"
-show "${INFRA[@]}"
+show COMPOSE "${INFRA[@]}"
 echo
 echo "App containers (docker-compose.app.yml)"
-show "${APP[@]}"
+show COMPOSE "${APP[@]}"
 echo
 echo "Local JVMs (make run)"
 scripts/run-local.sh status
+echo
+echo "Dev tools (devtools/docker-compose.yml)"
+show DEVTOOLS_COMPOSE "${DEVTOOLS[@]}"
