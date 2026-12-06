@@ -75,10 +75,12 @@
 
         <!-- SonarQube (backend project). The project key and name come from the pipeline (main and branches differ).
              - Coverage: each module's JaCoCo XML, unit tests + ITs together (one jacoco.exec, see the JaCoCo plugin).
+               sonar.coverage.jacoco.xmlReportPaths is deliberately NOT set: Sonar's default is exactly our
+               target/site/jacoco/jacoco.xml, per module. Set explicitly, it is inherited by this aggregator POM too,
+               which has no code and no report, and Sonar then shows an analysis warning on every run.
              - Not counted for coverage: request/response DTOs (records without logic), Spring configuration (wiring,
                exercised by every IT) and the main classes. They are still analysed for bugs and code smells.
              - MapStruct implementations are generated into target/generated-sources, which Sonar never analyses. -->
-        <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
         <sonar.coverage.exclusions>**/api/dto/**,**/config/**,**/*Application.java</sonar.coverage.exclusions>
         <sonar.cpd.exclusions>**/api/dto/**</sonar.cpd.exclusions>
     </properties>
