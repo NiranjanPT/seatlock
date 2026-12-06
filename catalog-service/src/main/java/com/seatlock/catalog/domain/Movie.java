@@ -78,11 +78,19 @@ public class Movie {
 
     public Movie(String title, String description, String language, List<String> genres, int durationMinutes,
             String rating, LocalDate releaseDate) {
-        update(title, description, language, genres, durationMinutes, rating, releaseDate);
+        apply(title, description, language, genres, durationMinutes, rating, releaseDate);
     }
 
     /** Replaces every editable field (PUT semantics). The poster is managed separately. */
-    public final void update(String title, String description, String language, List<String> genres,
+    // Not final: LAZY associations make Hibernate hand out proxy subclasses of this entity, and a proxy cannot forward
+    // a final method, so the change would land on the proxy and be lost (Sonar java:S8947, EntityProxyUpdateIT). The
+    // constructor calls the private apply(...) instead, so it never calls an overridable method.
+    public void update(String title, String description, String language, List<String> genres,
+            int durationMinutes, String rating, LocalDate releaseDate) {
+        apply(title, description, language, genres, durationMinutes, rating, releaseDate);
+    }
+
+    private void apply(String title, String description, String language, List<String> genres,
             int durationMinutes, String rating, LocalDate releaseDate) {
         this.title = title;
         this.description = description;

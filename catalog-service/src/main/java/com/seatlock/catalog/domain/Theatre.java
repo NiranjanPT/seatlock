@@ -47,10 +47,17 @@ public class Theatre {
     }
 
     public Theatre(String name, String city, String address) {
-        update(name, city, address);
+        apply(name, city, address);
     }
 
-    public final void update(String name, String city, String address) {
+    // Not final: LAZY associations make Hibernate hand out proxy subclasses of this entity, and a proxy cannot forward
+    // a final method, so the change would land on the proxy and be lost (Sonar java:S8947, EntityProxyUpdateIT). The
+    // constructor calls the private apply(...) instead, so it never calls an overridable method.
+    public void update(String name, String city, String address) {
+        apply(name, city, address);
+    }
+
+    private void apply(String name, String city, String address) {
         this.name = name;
         this.city = city;
         this.address = address;

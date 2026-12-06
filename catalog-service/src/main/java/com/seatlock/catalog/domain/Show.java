@@ -77,11 +77,18 @@ public class Show {
     }
 
     public Show(Movie movie, Screen screen, Instant startTime, Map<SeatCategory, BigDecimal> prices) {
-        reschedule(movie, screen, startTime, prices);
+        apply(movie, screen, startTime, prices);
     }
 
     /** Replaces movie, screen, start time and prices; the end time follows from the movie's duration. */
-    public final void reschedule(Movie movie, Screen screen, Instant startTime, Map<SeatCategory, BigDecimal> prices) {
+    // Not final: LAZY associations make Hibernate hand out proxy subclasses of this entity, and a proxy cannot forward
+    // a final method, so the change would land on the proxy and be lost (Sonar java:S8947, EntityProxyUpdateIT). The
+    // constructor calls the private apply(...) instead, so it never calls an overridable method.
+    public void reschedule(Movie movie, Screen screen, Instant startTime, Map<SeatCategory, BigDecimal> prices) {
+        apply(movie, screen, startTime, prices);
+    }
+
+    private void apply(Movie movie, Screen screen, Instant startTime, Map<SeatCategory, BigDecimal> prices) {
         this.movie = movie;
         this.screen = screen;
         this.startTime = startTime;
