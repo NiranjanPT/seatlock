@@ -1,5 +1,6 @@
 package com.seatlock.catalog.service;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -70,7 +71,9 @@ class PosterObjectsTest {
     void aFailedDeleteIsLoggedNotThrown() {
         when(s3.deleteObject(anyDeleteRequest())).thenThrow(SdkClientException.create("MinIO is down"));
 
-        objects.deleteNow("movies/1/old.png"); // no exception
+        // the delete was attempted and its failure was swallowed (logged), not thrown
+        assertThatCode(() -> objects.deleteNow("movies/1/old.png")).doesNotThrowAnyException();
+        verify(s3).deleteObject(anyDeleteRequest());
     }
 
     @SuppressWarnings("unchecked")

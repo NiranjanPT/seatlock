@@ -1,6 +1,7 @@
 package com.seatlock.auth.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -102,7 +103,11 @@ class AdminUserSeederTest {
         when(users.findByEmail("root@seatlock.test")).thenReturn(Optional.empty());
         when(users.saveAndFlush(any(User.class))).thenThrow(new DataIntegrityViolationException("ux_users_email"));
 
-        seeder(configured()).run(null); // no exception: startup continues
+        AdminUserSeeder seeder = seeder(configured());
+
+        // the insert was attempted and lost the race, and startup continues
+        assertThatCode(() -> seeder.run(null)).doesNotThrowAnyException();
+        verify(users).saveAndFlush(any(User.class));
     }
 
     @Test
