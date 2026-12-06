@@ -2356,3 +2356,12 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
    - *Follow-up: "Why suppress in code instead of marking it in the Sonar UI?"* Community Edition has no branch
      analysis, so each branch gets its own Sonar project; a UI resolution would exist only on main, and every branch
      would fail the gate again. A suppression in code travels with the code and goes through review.
+3. **"What's a ReDoS, and did you have one?"** A regular expression whose backtracking makes the running time grow
+   faster than the input, so a crafted string ties up a CPU. Sonar flagged `/,+$/`, which stripped trailing commas
+   from a typed genre. On a long run of commas that is not at the end, the engine starts a match at every comma and
+   runs to the end each time: quadratic. I measured it: 10k, 20k, 40k commas took 28, 106, 433 ms. It ran only in
+   the admin's own browser, so the worst case was freezing your own tab, but the fix was cheap: a one-pass loop from
+   the end, a `maxLength` on the field, and a test that 100,000 commas finish at once. The real limit stays on the
+   server: `@Size` on the genre list and on each genre, now pinned by an IT that expects 400.
+   - *Follow-up: "Why not just set maxLength?"* Defence in depth: the browser limit is a convenience for honest
+     users, the server limit is the one that counts, and a linear algorithm doesn't depend on either.
