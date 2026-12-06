@@ -1,3 +1,5 @@
+// First: configures zod before any schema is used (no eval under the CSP)
+import './lib/zodConfig';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserRouter } from 'react-router';
