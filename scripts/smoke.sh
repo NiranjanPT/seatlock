@@ -19,6 +19,10 @@
 #
 # Every request sends X-Correlation-Id: <run>-<step> (printed with each step), so one step can be found in every
 # service's log. Needs bash, curl and jq. Exit code 0 = everything passed; 1 = a step failed (or cleanup did).
+#
+# HTTPS (Kubernetes: BASE_URL=https://seatlock.local, a mkcert certificate): curl must trust the system CA store, where
+# `mkcert -install` put its CA. The distribution's /usr/bin/curl does; a curl from Anaconda or another bundle may ship
+# its own CA list and fail with "unable to get local issuer certificate": then run with PATH=/usr/bin:$PATH.
 set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost:8080}"
