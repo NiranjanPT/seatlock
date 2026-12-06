@@ -1,0 +1,245 @@
+# SeatLock application containers: the five Spring services and nginx (the SPA + the single entry point), run
+# together with the infrastructure in docker-compose.yml as ONE compose project ("seatlock"):
+#
+#   make app-up      # = make infra-up, make images, then: docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --wait
+#   make app-down    # removes the app containers only; the infra keeps running, no volume is ever removed
+#
+# - Only nginx is published, on 127.0.0.1:${WEB_PORT} (default 8088): the browser and scripts/smoke.sh use
+#   http://localhost:8088 for the SPA, /api and /ws, as they used Vite's http://localhost:5173. The services' ports stay
+#   inside the compose network (debug with `docker compose exec <service> ...` or the infra UIs).
+# - Containers reach the infra by service name: postgres:5432, redis:6379, kafka:29092 (Kafka's INTERNAL listener),
+#   minio:9000, mailpit:1025.
+# - Every variable is set explicitly per service (no env_file): each service gets only what it needs, e.g. the MinIO
+#   root credentials never reach booking. Secrets come from .env; a missing one stops `up` with a clear message.
+# - No data is created (CLAUDE.md decision 10): the system starts empty except the bootstrap admin.
+
+# ---------------------------------------------------------------- shared settings
+x-logging: &logging
+  # Docker keeps container logs as JSON files; without rotation they grow until the disk is full
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  restart: unless-stopped
+  logging: *logging
+  # No process in the container may gain privileges (setuid binaries), and no Linux capability is kept: none of these
+  # containers needs one (they run as non-root users on ports above 1024).
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-java: &java
+  <<: *hardening
+  # Memory limits (deploy.resources.limits below): measured RSS after a full journey x 1.25, rounded up to 32 MB, and
+  # checked so that heap max (50 % of the limit) + non-heap (100-185 MB) + thread stacks still fit; booking keeps more
+  # (576m) for its ~55 threads (STOMP, schedulers, Kafka). Budget in docs/interview-notes.md (P12).
+  # Spring's graceful shutdown waits up to 20 s (spring.lifecycle.timeout-per-shutdown-phase) for in-flight requests.
+  # Docker's default would send SIGKILL after 10 s, in the middle of it.
+  stop_grace_period: 30s
+  # The image's files cannot be changed at run time (also prepares Kubernetes' readOnlyRootFilesystem, P14). Tomcat's
+  # work directory and the JVM's perf data need a writable /tmp: a small in-memory tmpfs. `exec` because Netty (the
+  # gateway, and Lettuce's Redis client) unpacks its native epoll library into /tmp and loads it from there.
+  # tmpfs memory counts against the container's limit, so it stays small.
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777,exec
+
+x-build-args: &build-args
+  GIT_SHA: ${GIT_SHA:-unknown}
+  VERSION: ${VERSION:-0.1.0-SNAPSHOT}
+
+name: seatlock
+
+services:
+
+  # ---------------------------------------------------------------- gateway: JWT, rate limits, routing (WebFlux)
+  gateway:
+    <<: *java
+    image: seatlock/gateway:local
+    build:
+      context: .
+      dockerfile: docker/spring-service.Dockerfile
+      args:
+        <<: *build-args
+        MODULE: gateway
+        PORT: 8080
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?set it in .env (copy .env.example)}
+      REDIS_HOST: redis
+      AUTH_SERVICE_URL: http://auth-service:8081
+      CATALOG_SERVICE_URL: http://catalog-service:8082
+      BOOKING_SERVICE_URL: http://booking-service:8083
+      # nginx is the one proxy in front: the client address is the last X-Forwarded-For entry (rate limits per IP)
+      TRUSTED_PROXIES: 1
+      # The browser's origin is nginx's. Same-origin requests need no CORS, but the WebSocket origin check uses this list.
+      CORS_ALLOWED_ORIGINS: http://localhost:${WEB_PORT:-8088}
+    depends_on:
+      redis:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+      booking-service:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: ${GATEWAY_MEMORY:-352m}
+
+  # ---------------------------------------------------------------- auth-service: users, JWT, refresh tokens
+  auth-service:
+    <<: *java
+    image: seatlock/auth-service:local
+    build:
+      context: .
+      dockerfile: docker/spring-service.Dockerfile
+      args:
+        <<: *build-args
+        MODULE: auth-service
+        PORT: 8081
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/authdb
+      DB_USERNAME: ${POSTGRES_USER:?set it in .env (copy .env.example)}
+      DB_PASSWORD: ${DB_PASSWORD:?set it in .env (copy .env.example)}
+      JWT_SECRET: ${JWT_SECRET:?set it in .env (copy .env.example)}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?set it in .env (copy .env.example)}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set it in .env (copy .env.example)}
+      # Plain http locally; true wherever TLS terminates in front (P14)
+      REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: ${AUTH_MEMORY:-384m}
+
+  # ---------------------------------------------------------------- catalog-service: movies, theatres, shows, posters
+  catalog-service:
+    <<: *java
+    image: seatlock/catalog-service:local
+    build:
+      context: .
+      dockerfile: docker/spring-service.Dockerfile
+      args:
+        <<: *build-args
+        MODULE: catalog-service
+        PORT: 8082
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/catalogdb
+      DB_USERNAME: ${POSTGRES_USER:?set it in .env (copy .env.example)}
+      DB_PASSWORD: ${DB_PASSWORD:?set it in .env (copy .env.example)}
+      JWT_SECRET: ${JWT_SECRET:?set it in .env (copy .env.example)}
+      REDIS_HOST: redis
+      # catalog's own S3 calls (HEAD, DELETE) go to MinIO inside the network ...
+      S3_ENDPOINT: http://minio:9000
+      # ... but presigned URLs are for the BROWSER, so they are signed for the host it reaches. SigV4 signs the Host
+      # header: a URL signed for minio:9000 would be refused (403) at localhost:9002, and the browser cannot resolve
+      # minio:9000 at all. Presigning makes no network call, so localhost:9002 need not be reachable from here.
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9002}
+      # Locally the MinIO root credentials (an .env from before P11 may not have S3_ACCESS_KEY / S3_SECRET_KEY)
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-${MINIO_ROOT_USER:?set it in .env (copy .env.example)}}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-${MINIO_ROOT_PASSWORD:?set it in .env (copy .env.example)}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: ${CATALOG_MEMORY:-512m}
+
+  # ---------------------------------------------------------------- booking-service: seats, holds, checkout, STOMP
+  booking-service:
+    <<: *java
+    image: seatlock/booking-service:local
+    build:
+      context: .
+      dockerfile: docker/spring-service.Dockerfile
+      args:
+        <<: *build-args
+        MODULE: booking-service
+        PORT: 8083
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/bookingdb
+      DB_USERNAME: ${POSTGRES_USER:?set it in .env (copy .env.example)}
+      DB_PASSWORD: ${DB_PASSWORD:?set it in .env (copy .env.example)}
+      JWT_SECRET: ${JWT_SECRET:?set it in .env (copy .env.example)}
+      REDIS_HOST: redis
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      # catalog-service directly, never through the gateway (CLAUDE.md decision 4)
+      CATALOG_URL: http://catalog-service:8082
+      # The /ws handshake's Origin is nginx's origin
+      WS_ALLOWED_ORIGINS: http://localhost:${WEB_PORT:-8088}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: ${BOOKING_MEMORY:-576m}
+
+  # ---------------------------------------------------------------- notification-service: Kafka → email (no HTTP API)
+  notification-service:
+    <<: *java
+    image: seatlock/notification-service:local
+    build:
+      context: .
+      dockerfile: docker/spring-service.Dockerfile
+      args:
+        <<: *build-args
+        MODULE: notification-service
+        PORT: 8084
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      REDIS_HOST: redis
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: ${NOTIFICATION_MEMORY:-352m}
+
+  # ---------------------------------------------------------------- web: nginx with the SPA, /api and /ws
+  web:
+    <<: *hardening
+    image: seatlock/frontend:local
+    build:
+      context: ./frontend
+      args:
+        <<: *build-args
+    environment:
+      # The host the browser uses (WebSocket in the CSP) and where it uploads/loads posters (CSP img-src/connect-src)
+      PUBLIC_HOST: localhost:${WEB_PORT:-8088}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9002}
+      GATEWAY_UPSTREAM: gateway:8080
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8088}:8080"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    # nginx stays writable: its entrypoint renders the config templates into /etc/nginx/conf.d at start-up
+    deploy:
+      resources:
+        limits:
+          memory: ${WEB_MEMORY:-64m}

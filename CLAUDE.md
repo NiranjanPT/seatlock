@@ -45,7 +45,7 @@ Object storage: MinIO locally, AWS S3 in the cloud (movie posters)
 | `catalog-service` | 8082 | catalogdb |
 | `booking-service` | 8083 | bookingdb |
 | `notification-service` | 8084 | — |
-| `frontend` | 5173 (dev) / 80 (nginx container) | — |
+| `frontend` | 5173 (dev) / 8080 in the nginx container, published on 127.0.0.1:8088 (`make app-up`) | — |
 
 Local infra (`docker-compose.yml` at repo root): PostgreSQL 5432, Redis 6379, Kafka 9092 (KRaft, single node),
 Kafka UI 8086, Mailpit SMTP 1025 / UI 8025, MinIO 9002 (API) / 9003 (console).
