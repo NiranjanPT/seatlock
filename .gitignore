@@ -29,6 +29,8 @@ out/
 .env
 .env.*
 !.env.example
+# Tokens written by devtools/sonar/provision.sh until they are pasted into Jenkins
+devtools/.secrets/
 *.pem
 *.key
 # Keystores and certificate bundles (private keys inside)
