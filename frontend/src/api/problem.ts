@@ -81,7 +81,7 @@ function asStringArray(value: unknown): string[] | undefined {
 
 /** `Retry-After` in seconds (the gateway sends seconds, never an HTTP date). */
 function asSeconds(value: unknown): number | undefined {
-  const seconds = typeof value === 'string' ? Number(value) : NaN;
+  const seconds = typeof value === 'string' ? Number(value) : Number.NaN;
   return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds) : undefined;
 }
 

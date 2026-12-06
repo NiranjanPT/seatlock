@@ -62,7 +62,7 @@ export const initialLiveSeatsState: LiveSeatsState = {
 /** An ISO-8601 instant (`2026-12-05T10:00:00.123456Z`) as microseconds since the epoch; NaN if malformed. */
 export function instantToMicros(instant: string): number {
   const match = /^(.+?)(?:\.(\d+))?Z$/.exec(instant);
-  if (!match) return NaN;
+  if (!match) return Number.NaN;
   const seconds = Date.parse(`${match[1]}Z`);
   const micros = Number((match[2] ?? '').padEnd(6, '0').slice(0, 6));
   return seconds * 1000 + micros;
@@ -116,7 +116,12 @@ export function liveSeatsReducer(state: LiveSeatsState, action: LiveSeatsAction)
       // Keep showing the current seats; collect updates until the new snapshot is in
       return state.phase === 'buffering' ? state : { ...state, phase: 'buffering', buffer: [] };
     case 'snapshotLoaded': {
-      const seats = state.buffer.reduce(applyUpdate, fromSnapshot(action.snapshot));
+      // An arrow, not `reduce(applyUpdate, ...)`: reduce passes (acc, item, index, array), so a parameter added to
+      // applyUpdate later would silently receive the index (Sonar typescript:S7727)
+      const seats = state.buffer.reduce(
+        (acc, update) => applyUpdate(acc, update),
+        fromSnapshot(action.snapshot),
+      );
       return {
         ...state,
         seats,

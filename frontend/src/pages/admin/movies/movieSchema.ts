@@ -6,6 +6,23 @@ import { isIsoDate } from '../../../lib/cinemaTime';
 /** Mirrors catalog's `MovieRequest`. Number and date inputs hold strings; {@link toMovieInput} converts them. */
 export const MAX_GENRES = 10;
 export const MAX_GENRE_LENGTH = 30;
+/**
+ * The genre text field's maxLength: twice a genre, so a slightly too long genre still reaches the "at most 30
+ * characters" message instead of being cut off silently, while a huge paste is refused by the browser.
+ */
+export const MAX_GENRE_INPUT_LENGTH = 2 * MAX_GENRE_LENGTH;
+
+/**
+ * The typed genre without surrounding spaces and trailing commas ("Drama,, " becomes "Drama"). A loop, not
+ * `/,+$/`: that regex retries from every comma of a long comma run that is not at the end, which is quadratic
+ * (Sonar typescript:S8786, a ReDoS-style finding); this is one pass from the end.
+ */
+export function genreFromText(text: string): string {
+  const trimmed = text.trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed[end - 1] === ',') end--;
+  return trimmed.slice(0, end).trim();
+}
 
 /** Why the duration cannot change once a movie has shows (catalog 409 duration-locked). */
 export const DURATION_LOCKED_MESSAGE =

@@ -1,5 +1,5 @@
 import { useId, useState, type KeyboardEvent } from 'react';
-import { MAX_GENRE_LENGTH, MAX_GENRES } from './movieSchema';
+import { genreFromText, MAX_GENRE_INPUT_LENGTH, MAX_GENRE_LENGTH, MAX_GENRES } from './movieSchema';
 
 /**
  * Genres as tags: type one and press Enter or a comma (or leave the field) to add it; × or Backspace on an empty
@@ -24,7 +24,7 @@ export function GenreTagsInput({
   const [note, setNote] = useState<string | null>(null);
 
   const add = () => {
-    const genre = text.trim().replace(/,+$/, '').trim();
+    const genre = genreFromText(text);
     setText('');
     if (!genre) return;
     if (genre.length > MAX_GENRE_LENGTH) {
@@ -84,6 +84,7 @@ export function GenreTagsInput({
         <input
           id={id}
           value={text}
+          maxLength={MAX_GENRE_INPUT_LENGTH}
           list={`${id}-suggestions`}
           onChange={(e) => {
             setNote(null);
