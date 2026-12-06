@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  OWASP Dependency-Check suppressions for SeatLock (pom.xml: dependency-check-maven, CI stage "OWASP Dependency-Check").
+
+  Rule: an entry only with a written reason in <notes> (why the finding does not apply or cannot be fixed yet, who
+  decided, when to look again), and as narrow as possible (one CVE for one package URL, never a whole library).
+  Empty on purpose: nothing is suppressed today.
+
+  Example:
+  <suppress until="2027-03-01Z">
+      <notes>CVE-XXXX-YYYY affects only the Netty HTTP/3 codec, which we never load (decided 2026-12-06, re-check by date).</notes>
+      <packageUrl regex="true">^pkg:maven/io\.netty/netty-codec-http3@.*$</packageUrl>
+      <cve>CVE-XXXX-YYYY</cve>
+  </suppress>
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+</suppressions>

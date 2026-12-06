@@ -60,9 +60,27 @@
         <resilience4j.version>2.4.0</resilience4j.version>
         <!-- lombok.version (1.18.48, Java 25 ready) and testcontainers.version come from Spring Boot -->
 
-        <!-- JVM options for forked test JVMs. Empty here; a coverage agent (JaCoCo, P13) sets it and the test plugins
-             below append the Mockito agent with @{argLine}, so neither overwrites the other. -->
+        <!-- JVM options for forked test JVMs. Empty here; JaCoCo's prepare-agent (below) puts its agent into it and the
+             test plugins append the Mockito agent with @{argLine}, so neither overwrites the other. -->
         <argLine/>
+
+        <!-- CI tooling (P13). Plugins are pinned here; only the CI pipeline invokes Sonar and Dependency-Check. -->
+        <jacoco.version>0.8.16</jacoco.version>
+        <sonar-maven-plugin.version>5.9.0.7382</sonar-maven-plugin.version>
+        <dependency-check.version>13.0.0</dependency-check.version>
+
+        <!-- -DskipUTs skips only the unit tests (Surefire), so CI can run the ITs as their own stage after the unit tests
+             without running those twice. -DskipTests still skips both, -DskipITs only the ITs. -->
+        <skipUTs>false</skipUTs>
+
+        <!-- SonarQube (backend project). The project key and name come from the pipeline (main and branches differ).
+             - Coverage: each module's JaCoCo XML, unit tests + ITs together (one jacoco.exec, see the JaCoCo plugin).
+             - Not counted for coverage: request/response DTOs (records without logic), Spring configuration (wiring,
+               exercised by every IT) and the main classes. They are still analysed for bugs and code smells.
+             - MapStruct implementations are generated into target/generated-sources, which Sonar never analyses. -->
+        <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+        <sonar.coverage.exclusions>**/api/dto/**,**/config/**,**/*Application.java</sonar.coverage.exclusions>
+        <sonar.cpd.exclusions>**/api/dto/**</sonar.cpd.exclusions>
     </properties>
 
     <dependencyManagement>
@@ -173,6 +191,43 @@
                     </configuration>
                 </plugin>
 
+                <!-- SonarQube scanner: `org.sonarsource.scanner.maven:sonar-maven-plugin:sonar` (CI only) -->
+                <plugin>
+                    <groupId>org.sonarsource.scanner.maven</groupId>
+                    <artifactId>sonar-maven-plugin</artifactId>
+                    <version>${sonar-maven-plugin.version}</version>
+                </plugin>
+                <!--
+                  OWASP Dependency-Check: `org.owasp:dependency-check-maven:aggregate` (CI only; one report for all modules).
+                  - Fails the build at CVSS >= 9 (critical); lower scores are reported (HTML/XML/JSON), not failing.
+                  - Accepted findings go into ci/dependency-check-suppressions.xml, each with a written reason.
+                  - The NVD API key comes from the environment (NVD_API_KEY), the NVD data directory from the pipeline
+                    (-DdataDirectory, a cached volume): neither is set here.
+                  - Off: OSS Index (needs an account), the Node/npm and RetireJS analyzers (the frontend is checked with
+                    npm audit) and the .NET assembly analyzer.
+                -->
+                <plugin>
+                    <groupId>org.owasp</groupId>
+                    <artifactId>dependency-check-maven</artifactId>
+                    <version>${dependency-check.version}</version>
+                    <configuration>
+                        <nvdApiKeyEnvironmentVariable>NVD_API_KEY</nvdApiKeyEnvironmentVariable>
+                        <failBuildOnCVSS>9</failBuildOnCVSS>
+                        <formats>
+                            <format>HTML</format>
+                            <format>XML</format>
+                            <format>JSON</format>
+                        </formats>
+                        <suppressionFiles>
+                            <suppressionFile>${maven.multiModuleProjectDirectory}/ci/dependency-check-suppressions.xml</suppressionFile>
+                        </suppressionFiles>
+                        <ossIndexAnalyzerEnabled>false</ossIndexAnalyzerEnabled>
+                        <nodeAnalyzerEnabled>false</nodeAnalyzerEnabled>
+                        <nodeAuditAnalyzerEnabled>false</nodeAuditAnalyzerEnabled>
+                        <retireJsAnalyzerEnabled>false</retireJsAnalyzerEnabled>
+                        <assemblyAnalyzerEnabled>false</assemblyAnalyzerEnabled>
+                    </configuration>
+                </plugin>
                 <!-- Services add this plugin to get an executable jar plus build info for /actuator/info -->
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
@@ -251,7 +306,41 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
+                    <!-- see skipUTs above. `skip`, not `skipTests`: configuring skipTests here would stop -DskipTests
+                         from working for Surefire. -->
+                    <skip>${skipUTs}</skip>
                 </configuration>
+            </plugin>
+            <!--
+              Code coverage with JaCoCo. prepare-agent (phase initialize) puts its Java agent into ${argLine}, which both
+              Surefire and Failsafe use, so unit tests AND integration tests record into the same target/jacoco.exec
+              (append is the default). `report` runs in `verify`, after the ITs: target/site/jacoco/jacoco.xml then
+              covers both, for SonarQube and Jenkins. MapStruct's generated *MapperImpl classes are left out.
+            -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+                <executions>
+                    <execution>
+                        <id>jacoco-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>jacoco-report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                        <configuration>
+                            <excludes>
+                                <exclude>**/*MapperImpl.class</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
