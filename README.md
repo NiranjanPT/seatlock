@@ -6,10 +6,10 @@ guarantees a seat can never be sold twice, even under heavy concurrent load.
 
 ## Backend complete (P0–P7)
 
-The five backend services are done, tested (about 670 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
+The five backend services are done, tested (about 700 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
 Mailpit) and operable. The React frontend ([below](#frontend)) covers authentication, browsing, live seat selection,
-checkout and tickets, and the admin area that fills an empty system (P8–P11). Containers, CI/CD and deployment
-follow (P12+).
+checkout and tickets, and the admin area that fills an empty system (P8–P11). The whole stack runs in Docker behind
+nginx (P12). CI/CD and deployment follow (P13+).
 
 ```
 client ──► gateway :8080  JWT check, rate limits (Redis), CORS, security headers, correlation ids, Swagger UI
@@ -48,6 +48,9 @@ Then:
   cancels, then cleans up; exit code 0 means everything passed.
 - **The web app:** `make fe-install` once, then `make fe-dev` → http://localhost:5173 (needs Node 24).
 
+**Or everything in Docker (no JDK or Node needed):** `make app-up` → http://localhost:8088. See
+[Run with Docker](#run-with-docker).
+
 ## Architecture
 
 ```
@@ -72,7 +75,7 @@ Object storage: MinIO locally, AWS S3 in the cloud (movie posters)
 | `catalog-service` | 8082 | Movies, theatres, screens, shows, seat layouts, posters |
 | `booking-service` | 8083 | Seat holds, checkout saga, live seat updates |
 | `notification-service` | 8084 | Booking emails from Kafka events |
-| `frontend` | 5173 | React SPA (Vite dev server; proxies `/api` and `/ws` to the gateway, see [Frontend](#frontend)) |
+| `frontend` | 5173 / 8088 | React SPA: Vite dev server on 5173, or the nginx container on 127.0.0.1:8088 ([Run with Docker](#run-with-docker)); both proxy `/api` and `/ws` to the gateway |
 
 ## Local quick start
 
@@ -154,6 +157,43 @@ Every service reads `LOG_FORMAT` (`plain`; `json` in containers) and, except not
 notification-service (`./mvnw -pl notification-service spring-boot:run`) reads `KAFKA_BOOTSTRAP_SERVERS`,
 `REDIS_HOST`/`REDIS_PORT`, `MAIL_HOST`/`MAIL_PORT` (default `localhost:1025`, Mailpit; the inbox is at
 http://localhost:8025), `MAIL_FROM` and `MAIL_DISPLAY_ZONE` (`Asia/Kolkata`).
+
+## Run with Docker
+
+The whole stack in containers: the infrastructure above plus the five services and nginx, as one compose project
+(`docker-compose.yml` + [`docker-compose.app.yml`](docker-compose.app.yml)). Needs Docker with Compose v2 and GNU Make.
+
+```bash
+make app-up      # infra-up + build the six images + start them; waits until every container is healthy (~30 s)
+                 # → http://localhost:8088   (the SPA, /api and /ws on one origin)
+make status      # infra containers, app containers (with health) and local JVMs
+make app-logs    # follow the app logs (one service: make app-logs S=booking-service); JSON lines
+make app-down    # remove the app containers only; the infra keeps running, no volume is removed
+BASE_URL=http://localhost:8088 make smoke   # the end-to-end smoke test through nginx
+```
+
+- **One entry point:** only nginx is published, on `127.0.0.1:${WEB_PORT}` (default 8088). It serves the SPA and
+  proxies `/api` and `/ws` to the gateway, so the browser needs no CORS and the HttpOnly refresh cookie stays
+  first-party. The services' ports stay inside the compose network.
+- **The system starts empty**, as above: log in as the admin from `.env` and create the catalog.
+- **Images:** `make images` builds `seatlock/<name>:local` and `:<git sha>` (`-dirty` with uncommitted changes). The
+  five services share [`docker/spring-service.Dockerfile`](docker/spring-service.Dockerfile) (build args `MODULE`,
+  `PORT`); the SPA has [`frontend/Dockerfile`](frontend/Dockerfile) and its nginx config in
+  [`frontend/nginx/`](frontend/nginx). Tests are not run inside the image build (`make test`, CI). The first build
+  downloads the Maven and npm dependencies into BuildKit caches (a few minutes); after that a code change rebuilds in
+  seconds.
+- **Posters:** catalog calls MinIO as `minio:9000`, but signs presigned URLs for the browser's host,
+  `S3_PUBLIC_ENDPOINT` (default `http://localhost:9002`). MinIO's CORS allows the nginx origin.
+- **Configuration** (`.env`, see `.env.example`): `WEB_PORT`, `S3_PUBLIC_ENDPOINT` and a memory limit per container
+  (`GATEWAY_MEMORY`, `AUTH_MEMORY`, `CATALOG_MEMORY`, `BOOKING_MEMORY`, `NOTIFICATION_MEMORY`, `WEB_MEMORY`). The JVM
+  heap is 50 % of the limit. The app containers use about 1.6 GB together.
+- **Hardened:** non-root users, read-only root filesystems for the Java services (only `/tmp` is writable),
+  `no-new-privileges`, no Linux capabilities, a strict Content-Security-Policy, healthchecks on the readiness
+  endpoints, graceful shutdown on `docker stop`, rotated logs.
+- **Do not run both:** `make app-up` refuses while `make run` JVMs are running (they would share the databases and
+  Kafka consumer groups). `make stop` first.
+
+Design notes: [docs/interview-notes.md](docs/interview-notes.md#p12--containers).
 
 ## Frontend
 

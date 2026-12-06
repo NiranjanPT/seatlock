@@ -2130,3 +2130,200 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
   lifecycle rule for unconfirmed uploads.
 - **P18:** the P11 journey (admin builds everything → user books → analytics) from an empty system is the backbone of
   the real E2E suite.
+
+## P12 – Containers
+
+### Why, for interviews
+
+**One Dockerfile, five images, layered jars**
+- `docker/spring-service.Dockerfile` builds any Spring service; `MODULE` and `PORT` are build arguments. One recipe
+  means a fix to the JVM flags, the healthcheck or the user is made once, not five times.
+- **Build stage:** the Maven wrapper with `~/.m2` in a **BuildKit cache mount** (`id=seatlock-m2`,
+  `sharing=locked`). The local repository survives every rebuild but is never part of a layer, so dependencies are
+  downloaded once and never shipped. The POMs are copied before the sources: a code change cannot invalidate the
+  layers above it. Tests are not run in the image build; CI runs them as their own stage.
+- **Layered jar:** `java -Djarmode=tools -jar app.jar extract --layers --launcher` splits the jar into
+  `dependencies` (≈100 MB, changes rarely), `spring-boot-loader`, `snapshot-dependencies` (our `common`) and
+  `application` (≈1 MB, our classes), copied in that order. A code change rebuilds and pushes only the last layer.
+- **Measured:**
+  - Cold build of all six images: 150 s (1,156 downloads).
+  - Warm build with no change: 2 s.
+  - A one-line Java change: 8 s, **0 downloads**, and only `application` (layer 13 of 13) got a new digest.
+- **Two details that make the digests stable:**
+  1. The extracted files get the extraction time as mtime, so the layer stage resets every mtime to 1970 (`touch -d
+     @0`); otherwise an unchanged dependency layer would get a new digest on every build.
+  2. Every step after a changed one re-runs and gets a new digest (BuildKit even records the new mtime of the parent
+     directory), so the rarely changing healthcheck script is copied *before* the app layers, and nothing comes after
+     `application`.
+
+**Non-root, read-only, small attack surface**
+- The runtime runs as **numeric uid 10001** (Kubernetes' `runAsNonRoot` can only verify a numeric user); the app files
+  stay owned by root, so the process cannot rewrite its own code. nginx is `nginx-unprivileged` (uid 101, port 8080).
+- Compose: `no-new-privileges`, `cap_drop: [ALL]`, and **`read_only: true`** for the Java services, with only a 64 MB
+  tmpfs `/tmp` (Tomcat's work directory, JVM perf data). It must be `exec`: Netty unpacks its native epoll library
+  into `/tmp` and loads it from there. `touch /app/x` fails inside the container; this prepares Kubernetes'
+  `readOnlyRootFilesystem` (P14).
+- Only nginx is published, on `127.0.0.1:8088`; the services' ports stay inside the compose network.
+
+**Healthchecks without curl**
+- The Temurin JRE image has no curl or wget. Installing curl just for a healthcheck adds a package and its CVEs to
+  every image, and a Java healthcheck would start a second JVM inside the memory limit every 15 s.
+- `docker/healthcheck.sh` uses **bash's `/dev/tcp`**: open a TCP connection to `127.0.0.1:$SERVER_PORT`, send
+  `GET /actuator/health/readiness HTTP/1.0`, exit 0 only on `HTTP/1.x 200`. The whole exchange runs under
+  `timeout 2` (below the 3 s HEALTHCHECK timeout), so a hung socket cannot keep a check running.
+- **Readiness, not liveness:** "healthy" means "can serve" (the database is reachable), and compose's
+  `depends_on: condition: service_healthy` starts the gateway only after the services behind it are ready.
+- `--start-interval=3s` (Engine 25+) checks every 3 s during the start period, so a service ready after 15 s shows as
+  healthy at once; the whole stack is healthy about 30 s after `make app-up`.
+
+**PID 1 and graceful shutdown**
+- The entrypoint is `sh -c "exec java $JAVA_OPTS …JarLauncher"`. `exec` replaces the shell, so **java is PID 1** and
+  receives Docker's SIGTERM itself. Spring's `server.shutdown=graceful` (20 s per phase) finishes in-flight requests;
+  compose waits 30 s before SIGKILL (Docker's default 10 s would cut the graceful phase).
+- Measured: `docker compose stop booking-service` → "Commencing graceful shutdown … complete", exit 143, 0.55 s, no
+  stack trace.
+- **Why `JAVA_OPTS` and not `JAVA_TOOL_OPTIONS`:** the JVM announces `JAVA_TOOL_OPTIONS` on stderr ("Picked up …"),
+  which put one plain-text line at the top of an otherwise JSON log (`JDK_JAVA_OPTIONS` prints a similar NOTE).
+  `JAVA_TOOL_OPTIONS` stays free for ad-hoc debugging.
+- `--enable-native-access=ALL-UNNAMED`: JDK 24+ prints a 4-line warning when code on the classpath calls
+  `System.loadLibrary` (JEP 472); Netty does, for epoll.
+
+**nginx: one origin for the SPA, /api and /ws**
+- The browser only ever talks to `http://localhost:8088`: nginx serves the built SPA and proxies `/api` and `/ws` to
+  the gateway. Same origin means **no CORS**, and the HttpOnly refresh cookie (SameSite=Strict, decision 11) is a
+  first-party cookie, exactly as behind Vite's dev proxy.
+- **Proxy details that matter:**
+  - `Host $http_host`, so the gateway sees the browser's origin and its WebSocket origin check passes.
+  - `X-Forwarded-For` appended: the gateway trusts exactly one proxy (`TRUSTED_PROXIES=1`) and takes the client
+    address from the last entry, so a client cannot spoof its IP by sending its own header.
+  - `/ws` with `Upgrade`/`Connection` headers and a 3600 s read timeout (STOMP heart-beats every 10 s; nginx's
+    default 60 s would cut quiet sockets).
+  - `client_max_body_size 1m` (the gateway's limit) and a 30 s read timeout (above the gateway's 10 s, so the gateway
+    answers the timeout with its own 504 problem).
+- **Caching:** hashed assets are `public, max-age=31536000, immutable` (their names change with their content), but
+  only on success: a 404 must never be cached for a year. `index.html` is `no-cache` (revalidated with a 304), so a
+  deploy is visible at once. Deep links (`/movies/<id>`) fall back to `index.html`.
+- **Never served:** `/internal/` and `/actuator` are 404 at nginx; otherwise the SPA fallback would answer them with
+  index.html and a 200.
+- **gzip for static files only:** API responses carry tokens next to data the client controls; compressing them
+  would allow a BREACH-style attack. Note: `gzip_proxied` does not do this. It only concerns requests that arrive
+  *through* another proxy; the setting that keeps proxied responses uncompressed is `gzip off` in the `/api` and
+  `/ws` locations.
+- **Dynamic upstream:** `server gateway:8080 resolve` with the container's DNS. A recreated gateway on a new IP
+  (.12 → .14 in the test) was found within seconds, without restarting nginx. With the gateway down, nginx answers
+  with its own `problem+json` 503, so the SPA still gets the error format it knows.
+
+**A strict CSP, driven by config**
+- `script-src 'self'; style-src 'self'` (no inline scripts, no eval, no CDNs), `img-src 'self' data: blob:
+  <S3>`, `connect-src 'self' ws://<host> wss://<host> <S3>`, `object-src 'none'`, `base-uri 'self'`,
+  `form-action 'self'`, `frame-ancestors 'none'`. Plus nosniff, X-Frame-Options, Referrer-Policy, Permissions-Policy
+  and COOP.
+- The S3 endpoint and the public host come only from `S3_PUBLIC_ENDPOINT` and `PUBLIC_HOST` through the image's
+  envsubst template; no host is written in the nginx files (checked with grep). P14 (ingress host, `wss`) and P16
+  (the real bucket) change values, not files. A missing variable stops the container at start-up instead of
+  rendering a broken policy.
+- nginx's `add_header` gotcha: a location that sets any header drops every header from outer levels, so the security
+  headers are an included snippet in each static location.
+- **Proof:** a headless journey through all the features in three browser contexts collects every
+  `securitypolicyviolation` event: 0.
+
+**The Zod CSP story**
+- The first journey through nginx passed every functional step but reported 19 `script-src` violations for `eval`,
+  from the main bundle, on every page load. Nothing was broken.
+- Cause: Zod 4 checks once whether it may JIT-compile object schemas by calling `new Function("")` inside a try/catch.
+  The CSP blocks it (correctly) and Zod falls back to its interpreter, but the browser still reports the blocked
+  call. Zod's own source, at that probe, says to use `jitless` under a strict CSP.
+- Fix: `z.config({ jitless: true })` in `src/lib/zodConfig.ts`, the **first import** of `main.tsx` (ES modules run in
+  import order). A test asserts `jitless`, and another reads `main.tsx` as text and asserts the import order.
+- **The policy was not loosened.** Adding `'unsafe-eval'` would have silenced the report and opened `eval` to any
+  injected script; the right fix was to stop the app from asking for it.
+
+**The SigV4 host problem (presigned URLs from inside Docker)**
+- Catalog talks to MinIO as `minio:9000` (the compose network), but the browser must upload to and load posters from
+  `localhost:9002`. A presigned URL signs the **Host header** (`X-Amz-SignedHeaders=content-type;host`), so a URL
+  signed for `minio:9000` is unreachable for the browser, and the same URL sent to another host fails.
+- Fix: two endpoints. The S3 client (HEAD, DELETE) uses `S3_ENDPOINT=http://minio:9000`; the presigner uses
+  `S3_PUBLIC_ENDPOINT=http://localhost:9002`. Presigning is local HMAC signing with no network call, so the public
+  host does not have to be reachable from inside the container.
+- **Proved live:** the presigned PUT with `Host: minio:9000` → 403 `SignatureDoesNotMatch`; as the browser sends it
+  → 200. `StorageConfigTest` pins it: presigned PUT and GET → public host, S3 client → internal host.
+- Same shape as AWS: S3 is a separate origin, so MinIO's CORS allows the nginx origin and the CSP lists the endpoint.
+- The poster 302 says `private, max-age=840`: the URL's 15 min minus a 1 min margin, so a cached redirect never
+  points at an expired URL.
+
+**The memory budget (16 GB laptop, ~5 GB free with Jenkins running)**
+- Measured after a full journey (`docker stats`, heap figures from each service's own `/actuator/prometheus`):
+
+  | Container | Limit | Measured RSS | Heap max | Heap used | Non-heap |
+  |---|---|---|---|---|---|
+  | gateway | 352m | 245 MB | 170 MB | 56 MB | 95 MB |
+  | auth-service | 384m | 280 MB | 185 MB | 53 MB | 129 MB |
+  | catalog-service | 512m | 393 MB | 247 MB | 83 MB | 178 MB |
+  | booking-service | 576m | 393 MB | 278 MB | 64 MB | 181 MB |
+  | notification-service | 352m | 261 MB | 170 MB | 57 MB | 107 MB |
+  | web (nginx) | 64m | 17 MB | – | – | – |
+  | **App total** | **2.24 GB** | **1.59 GB** | | | |
+  | Infra (6 containers) | 2.11 GB | 0.94 GB | | | |
+  | Jenkins | no limit | 0.45 GB | | | |
+
+- **Heap is 50 %, not 60 %, of the limit.** Non-heap memory (metaspace about 145 MB in catalog and booking, code
+  cache, thread stacks, direct buffers) is 95–181 MB. At 60 %, catalog's worst case was 297 MB heap + 183 MB + threads
+  ≈ 520 MB against a 512 MB limit: a heap that grows under load would get the container OOM-killed, not the JVM a
+  clean OutOfMemoryError. At 50 % it is ≈ 455 MB.
+- **Two rules for each limit:** measured RSS × 1.25 (rounded up to 32 MB), and heap max + non-heap + threads must
+  still fit. The second rule kept booking at 576m (55 threads: STOMP, schedulers, Kafka) and gateway and auth a step
+  above their × 1.25 value.
+- Small containers make the JVM pick **SerialGC** itself (the memory pools are "Eden / Tenured"): fine for a service
+  this size, and the lowest overhead.
+- No container swapped or was OOM-killed; the smoke test passed again on the final limits. `ExitOnOutOfMemoryError`
+  plus `restart: unless-stopped` turns an OOM into a clean restart instead of a half-working JVM.
+
+**Also in P12 (carry-forwards)**
+- Every service problem now carries `correlationId`, and Spring MVC's own errors (404, 405, unreadable JSON) get a
+  typed `urn:seatlock:problem:*` type by the same rule as the gateway (`ProblemTypes.slugForStatus` in common).
+- `spring-boot-configuration-processor`: every `seatlock.*` property now has IDE metadata.
+- MapStruct mappers use constructor injection.
+- Catalog's Redis command timeout is 500 ms (was 2 s), with the breaker's slow-call threshold at 250 ms.
+
+### Likely questions (short model answers)
+1. **"Why layered jars instead of copying the fat jar?"** A fat jar is one layer: change one class and the whole
+   ~100 MB is rebuilt, pushed and pulled. Split by how often things change, a code change touches only the ~1 MB
+   `application` layer; I showed the other 12 digests unchanged after a one-line change.
+2. **"How do you healthcheck a container that has no curl?"** Bash's `/dev/tcp` sends a minimal HTTP/1.0 request to
+   the readiness endpoint under `timeout 2` and passes only on 200. No extra package, no second JVM.
+3. **"Why put nginx in front of the SPA instead of serving it from a CDN on another domain?"** Same origin: no CORS,
+   and the HttpOnly refresh cookie stays SameSite=Strict and first-party. nginx also gives one place for caching
+   rules, security headers and the CSP.
+4. **"Your presigned URL works from the API but the browser gets 403. Why?"** SigV4 signs the Host header. The service
+   signed for its internal name (`minio:9000`), the browser sent another host. Sign for the public endpoint, call S3
+   through the internal one; presigning needs no connection.
+5. **"How did you choose the memory limits?"** I measured RSS and the JVM's heap/non-heap after a real journey, took
+   RSS × 1.25, and checked that heap max + non-heap + threads still fits. That check moved the heap from 60 % to 50 %
+   of the limit. Then smoke again, with no swap, OOM or restart.
+
+### Gotchas
+- **`docker images` shows ~600 MB per service** with the containerd image store: it adds the compressed (push/pull,
+  ~180–210 MB) and unpacked (~425–460 MB) sizes. Use `docker image inspect -f '{{.Size}}'` for the compressed size.
+- **Without `unzip`, the Maven wrapper switches to the `.tar.gz`**, whose checksum then fails against
+  `distributionSha256Sum`. The build stage installs `unzip`.
+- **`--progress=plain` + `-B` (not `-ntp`)**: `-ntp` hides "Downloading from" lines, which would make the
+  zero-download proof meaningless.
+- **nginx `add_header … always` on the immutable cache header** cached 404s for a year; only the security headers are
+  `always`.
+- **The envsubst snippet must not end in `.conf`:** the image renders templates into `conf.d/`, and every `*.conf`
+  there is included at `http` level. It is `security-headers.inc`.
+- **Readiness does not include Redis or Kafka** (P7 decision), so "healthy" means "can serve from the database". That
+  is right: a Redis blip must not take every container out.
+- **Build-cache cleanup:** BuildKit record IDs are easy to mix up. Preview with `docker buildx du --verbose
+  --filter 'description~=seatlock-m2'`, then prune with that same filter; never a guessed ID, never a global prune
+  (Jenkins shares the daemon).
+
+### Follow-ups
+- **P13:** Jenkins builds the 5 service images from `docker/spring-service.Dockerfile` with `--build-arg
+  MODULE/PORT/GIT_SHA/VERSION` and the shared `seatlock-m2` cache id; the frontend image from `frontend/Dockerfile`.
+  Tests run as pipeline stages, never in the image build.
+- **P14:** `readOnlyRootFilesystem` (Java: `emptyDir` on `/tmp`; nginx: `emptyDir` on `/etc/nginx/conf.d`, `/tmp`,
+  `/var/cache/nginx`); `PUBLIC_HOST` and `S3_PUBLIC_ENDPOINT` as Helm values; `TRUSTED_PROXIES` counted from the
+  ingress.
+- **P18:** the committed Playwright suite fails on any `securitypolicyviolation`, with the expected console noise
+  (401 silent refresh, 404 missing layout) allow-listed explicitly.
