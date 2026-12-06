@@ -121,7 +121,8 @@ container memory modest.
   one-time secrets: `scripts/ci-bootstrap.md`). Jenkins and Nexus reuse the volumes of the old `~/devops-tools` setup.
 - Jenkins `seatlock/jenkins:2.580.3` (127.0.0.1:8090, plugins pinned in `devtools/jenkins/plugins.txt`, JCasC in
   `devtools/jenkins/casc/casc.yaml`, 1 executor) → multibranch job `seatlock` (scan every 2 min, no webhook), Shared
-  Library `seatlock-lib` = repo `seatlock-jenkins-lib` (the Jenkinsfile pins a tag), job `seatlock-jenkins-lib` tests it.
+  Library `seatlock-lib` = repo `seatlock-jenkins-lib` (the Jenkinsfile pins a tag, currently `v1.0.0`; upgrade = tag the
+  library, bump the pin), job `seatlock-jenkins-lib` tests it.
 - Build agents (containers on the controller, docker.sock): `maven:3.9.16-eclipse-temurin-25`,
   `node:24.23.0-alpine3.25`, `sonarsource/sonar-scanner-cli:12.5.0.4351_8.5.0`, Trivy `aquasec/trivy:0.76.2` by digest.
   Jenkins container has Docker CLI + AWS CLI.
@@ -129,6 +130,10 @@ container memory modest.
   `http://nexus:8081` (`maven-releases`, `maven-snapshots`, `maven-central`, `maven-public`; Docker hosted
   `seatlock-docker` on `localhost:8092`). Maven settings = Jenkins managed config file `seatlock-maven-settings`
   (mirror → maven-public, credentials injected from `nexus-deploy`; no settings.xml with passwords in git).
+  Nexus resolves Maven Central through public DNS (`dns: 1.1.1.1, 8.8.8.8` in the devtools compose).
+- Frontend image base: official `nginx:<stable>-alpine` pinned by tag **and** digest, made unprivileged in
+  `frontend/Dockerfile` (uid 101, port 8080). Skipping tests needs `-DskipTests -DskipITs` (Failsafe 3.6.x ignores
+  `-DskipTests`).
 - Jenkins credential IDs: `github-creds`, `nexus-deploy` (Nexus user `seatlock-ci`), `sonar-token` (user
   `jenkins-ci`), `sonar-webhook-secret`, `nvd-api-key`, `slack-token` (channel `#seatlock-ci`); for P16:
   `aws-access-key-id`, `aws-secret-access-key`; unused: `nexus-creds` (Nexus admin), `dockerhub-creds`.
@@ -137,8 +142,10 @@ container memory modest.
   Terraform state bucket `seatlock-tfstate-969788248493`; EC2 key pair `seatlock-key`.
 - Pipeline stages (P13): checkout & version → [backend unit tests ∥ frontend] → backend ITs → [SonarQube backend +
   gate, frontend + gate ∥ OWASP Dependency-Check] → publish Maven to Nexus (main/tags) → Docker build → Trivy (fail on
-  fixable CRITICAL) → push to Nexus (main/tags) → reports, summary, Slack. Still to come: update the image tag in
-  `seatlock-gitops` + a manual prod approval (P14), push to ECR (P16).
+  fixable CRITICAL) → push to Nexus (main/tags) → reports, summary, Slack. Still to come: P14: update the image tag
+  in `seatlock-gitops` (main only) + a manual prod approval (`input` inside `timeout`), user `seatlock-pull` as the
+  chart's `imagePullSecret`, make `localhost:8092` reachable from minikube (+ `--insecure-registry`), a regular
+  base-image bump check (Renovate/Dependabot-style); P16: push the same tags to ECR.
 - Kubernetes: local **minikube** (ingress + metrics-server, ArgoCD in `argocd`, kube-prometheus-stack
   release `monitoring` in `monitoring`); AWS: k3s on EC2 (default) and optional EKS, both via Terraform.
 

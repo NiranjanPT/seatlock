@@ -2331,8 +2331,64 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 
 ## P13 – CI: Jenkins, SonarQube, Nexus, Dependency-Check, Trivy
 
-> The full P13 section (pipeline design, caches, gates, proofs) is written when P13 is done. These two findings came
-> from the first quality-gate run and are worth telling on their own. Details: `docs/progress/P13.md`.
+### Why, for interviews
+
+**The pipeline, in three phases on one executor**
+- Declarative Jenkinsfile, short; every step lives in a **shared library** (`seatlock-jenkins-lib`, separate repo,
+  pinned `@Library('seatlock-lib@v1.0.0')`). The Jenkinsfile says *what* runs *when*; the library says *how*.
+- Phases: **A** [backend unit tests ∥ frontend (lint, format, typecheck, Vitest, build, `npm audit`)] → **B**
+  integration tests alone (the heaviest, about 3 GB) → **C** [SonarQube backend + frontend, each followed by its own
+  gate ∥ OWASP Dependency-Check] → publish Maven snapshots to Nexus → build 6 images → **Trivy** → push to Nexus.
+  Only one Maven test run is ever active, so the peak stays at about 6 GiB of containers on a 16 GB laptop.
+- **One executor is enough:** `agent any` holds one executor for the whole build; parallel branches are threads of
+  the same build on the same node; each step runs its tool in a **pinned container** (`docker.image().inside`), so
+  nothing asks for a second executor. Toolchains are pinned images, not things installed on the controller.
+- Branch rules: main publishes (`:<sha>` + `:main-latest`), a tag `vX.Y.Z` publishes a release, every other branch
+  builds, tests, analyses and scans but publishes nothing, with its own throwaway Sonar project (Community Edition has
+  no branch analysis).
+- Measured: a warm main build takes about 10 min. The cold caches cost 7 min (the first NVD download) and 9.5 min (the
+  first Trivy DB download) once; afterwards those stages take about 20 s each.
+
+**The shared library is code with tests**
+- Each `vars/` step is small and wrapped in `ciStep`, which records stage times and the *first* failing stage (also
+  inside parallel branches), so Slack and the build summary can name it.
+- Pure helpers in `src/` (version rules, Sonar keys, image tags, report parsing, Slack text) are unit-tested with
+  JUnit; the steps are tested with **JenkinsPipelineUnit** (mocked `sh`, `docker`, `env`): 31 tests, run by the
+  library's own Jenkins job. A library change ships as a new tag; the app bumps the pin in a commit.
+
+**Testcontainers inside a containerised CI**
+- The Maven agent runs in a container that shares the host's Docker socket, so Testcontainers starts its Postgres,
+  Redis, Kafka, MinIO and Mailpit as **sibling containers** on the host. `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal`
+  (+ `--add-host host.docker.internal:host-gateway`) lets the agent reach their published ports.
+- **Ryuk stays on:** it removes every container of the session when the test JVM's connection drops. Proven by
+  aborting a build in the middle of its ITs: Postgres, Redis, MinIO and Ryuk were gone within 15 s.
+- The trade-off, said out loud: whoever can run a pipeline here controls the Docker daemon (root on the laptop).
+  Fine for a single-user laptop; a real setup uses ephemeral rootless agents.
+
+**The gates, and each one proven to fail**
+| Gate | Fails on | Proven by |
+|---|---|---|
+| Tests | any failing test | branch `ci/proof-test-fail`: stopped at "Backend unit tests" |
+| SonarQube "SeatLock way" | overall Reliability/Security worse than A; new code: coverage < 80 %, duplication > 3 %, any new issue, unreviewed hotspots | branch `ci/proof-gate-fail`: a format-string bug (java:S2275) → reliability E → stopped at "Sonar backend" |
+| OWASP Dependency-Check | CVSS ≥ 9 | 0 of 132 dependencies vulnerable today |
+| Trivy | a CRITICAL with a fix available | stopped build #5 for real (nginx base image, below) |
+- Never weakened: every finding was fixed or got a written, reviewed reason; nothing was turned off.
+
+**What the gates found (the stories worth telling)**
+- **JPA `final` methods lose updates through proxies** (Sonar java:S8947, a real bug): question 1.
+- **CSRF off is safe for a stateless Bearer API** (java:S4502, reviewed and suppressed with a test as the reason):
+  question 2.
+- **A ReDoS-style regex** in the admin's genre field (typescript:S8786): question 3.
+- **5 CRITICAL CVEs in the nginx base image**: Trivy stopped the build, the fix was moving to the official image:
+  question 4.
+- **Community Edition has no null-dereference rule:** my first gate proof used a null dereference (java:S2259) and the
+  gate passed. That rule belongs to the commercial dataflow engine. The proof now uses java:S2275, which Community has.
+  Lesson: a gate is only as strong as the rules it runs; prove it fails, don't assume.
+- **A DNS hiccup became a cached "not found"** (build #2): question 5.
+- **The pipeline's own bugs, found by reading logs:** Sonar analysed without the reactor module's types; a
+  Dependency-Check report built from a half-downloaded NVD looked like "0 vulnerabilities"; the frontend gate could
+  have checked the backend's analysis (two `report-task.txt`); Failsafe 3.6 ignores `-DskipTests`, so publishing
+  re-ran every IT. Each is fixed and tested in the library.
 
 ### Likely questions (short model answers)
 1. **"Sonar said 'remove final from this JPA entity method'. Isn't `final` safer?"** Not on an entity. A LAZY
@@ -2378,3 +2434,47 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
      someone enables HTTP/2. Ignores are for findings without a fix, each with a written reason.
    - *Follow-up: "Why pin by digest as well?"* A tag can be re-pushed; a digest can't. After the Trivy supply-chain
      incident in March 2026 I pin what I build on by content, and bumps are deliberate commits.
+5. **"Build #2 failed with 'artifact not found', but the artifact exists. What happened?"** Maven asked Nexus for a
+   jar Nexus hadn't cached yet; Nexus's DNS lookup of Maven Central failed for a moment ("Try again", a transient
+   resolver error on a Wi-Fi hotspot), so Nexus answered **404**, and Maven cached that miss for a day. Three layers,
+   each for a different failure: `-U` makes Maven ask again on the next build; Maven's HTTP retries (5, and 502/504
+   too) cover transient errors between Maven and Nexus but **never a 404**, which is a final answer; and the cause
+   was fixed in Nexus itself with two public resolvers. I chose that over shortening Nexus's "not found cache", which
+   only makes a wrong answer live shorter.
+6. **"Why a shared library instead of a long Jenkinsfile?"** Testability and reuse. Pipeline logic in a Jenkinsfile can
+   only be tested by running it; library steps run under JenkinsPipelineUnit in seconds, and pure helpers under plain
+   JUnit. The app pins a tag, so a library change is a deliberate, reviewable bump, never a surprise on main.
+7. **"How do you run parallel stages with a single executor?"** Parallel branches of one build are threads on the node
+   the build already holds; they need no executor of their own. What would deadlock is a `node {}` block or a stage
+   `agent`, which asks for a second executor. So: one top-level `agent any`, tools in containers via
+   `docker.image().inside`, and the heavy Maven test runs kept sequential so memory stays bounded.
+8. **"Why does Dependency-Check sometimes take 7 minutes?"** Only the first run: it downloads the whole NVD (~440,000
+   CVEs) with an API key; later runs fetch the changes in ~20 s. The NVD API is flaky (build #3 died at 86 % on a
+   Cloudflare 522, which its client doesn't retry, and a failed update keeps no progress), so CI updates in a separate
+   step with three attempts, then analyses with updates off: never a report from a half-filled database.
+9. **"What's the difference between Sonar, Dependency-Check and Trivy? Isn't that redundant?"** Different targets.
+   Sonar reads **our source code** (bugs, vulnerabilities, smells, coverage, duplication). Dependency-Check matches
+   **our Maven dependencies** against the NVD. Trivy scans the **built images**: the OS packages and the base image,
+   which neither of the others sees; build #5's nginx CVEs were found only by Trivy. `npm audit` covers the frontend's
+   npm dependencies, which end up inside the static bundle where Trivy can't see them.
+
+### Gotchas
+- **The Jenkins Sonar plugin finds the analysis to gate by searching the workspace for `report-task.txt` and takes the
+  first one.** With the backend's and frontend's files both present, the frontend gate could check the backend's
+  analysis. Delete the other file before analysing; log the project key and task id the gate checks.
+- **`sonar` as a lone Maven goal cannot resolve reactor modules** ("could not be resolved at this point of the
+  build"): run `compile sonar:sonar` in one call, or the analysis loses those types.
+- **An explicitly set `sonar.coverage.jacoco.xmlReportPaths` is inherited by the aggregator POM**, which has no report:
+  an analysis warning on every run. The default path is already ours; leave it unset.
+- **Failsafe 3.6.x ignores `-DskipTests`** (its docs: use `-DskipITs`). `deploy -DskipTests` re-ran every IT.
+- **Sonar issues resolved in the UI exist only in that project.** On Community each branch is its own project, so a
+  UI "false positive" fails every branch again; a reasoned `@SuppressWarnings("java:Sxxxx")` travels with the code.
+- **`curl` treats `[...]` in URLs as a glob**: Jenkins' `?tree=builds[number]` needs `curl -g`, or it fails silently.
+- **Never a global `docker system prune` / `buildx prune`** on a daemon Jenkins shares: filter by type and age. With
+  the containerd image store most cache is shared with images and is only freed by removing images.
+
+### Follow-ups
+- **P14:** gitops bump stage (image tag in `seatlock-gitops`, main only) + manual prod approval (`input` inside a
+  `timeout`); the `seatlock-pull` user as `imagePullSecret`; make `localhost:8092` reachable from minikube; a regular
+  base-image bump check (Renovate/Dependabot-style).
+- **P16:** push the same tags to ECR (a second `dockerPush` call with another registry).

@@ -9,7 +9,8 @@ guarantees a seat can never be sold twice, even under heavy concurrent load.
 The five backend services are done, tested (about 700 tests, Testcontainers for PostgreSQL, Redis, Kafka, MinIO and
 Mailpit) and operable. The React frontend ([below](#frontend)) covers authentication, browsing, live seat selection,
 checkout and tickets, and the admin area that fills an empty system (P8–P11). The whole stack runs in Docker behind
-nginx (P12). CI/CD and deployment follow (P13+).
+nginx (P12). Every commit is built, tested, analysed, scanned and published by Jenkins (P13, [CI/CD](#cicd));
+deployment follows (P14+).
 
 ```
 client ──► gateway :8080  JWT check, rate limits (Redis), CORS, security headers, correlation ids, Swagger UI
@@ -460,7 +461,44 @@ Design notes: [docs/interview-notes.md](docs/interview-notes.md#p4--live-seat-up
 
 ## CI/CD
 
-*TODO: Jenkins pipeline → SonarQube → OWASP → Nexus → Trivy → ECR → GitOps (ArgoCD).*
+Jenkins builds every commit of every branch: tests, SonarQube, OWASP Dependency-Check, Trivy, and on `main` it
+publishes the Maven artifacts and the six images to Nexus. The dev tools are code in [`devtools/`](devtools) (compose
+project `seatlock-devtools`: Jenkins with JCasC and pinned plugins, SonarQube on PostgreSQL, Nexus); the one-time
+secrets are in [`scripts/ci-bootstrap.md`](scripts/ci-bootstrap.md).
+
+```bash
+make devtools-up       # Jenkins 127.0.0.1:8090, SonarQube :9000, Nexus :8091 (+ Docker registry :8092)
+make devtools-status
+```
+
+**Pipeline** ([`Jenkinsfile`](Jenkinsfile); the steps live in the shared library
+[seatlock-jenkins-lib](https://github.com/NiranjanPT/seatlock-jenkins-lib), pinned by tag, with its own tests):
+
+| Stage | What it does | Fails the build when |
+|---|---|---|
+| Checkout & version | short SHA, POM version, image tags | a release tag differs from the POM version |
+| Backend unit tests ∥ Frontend | `mvn test` (JaCoCo) ∥ `npm ci`, lint, format, typecheck, Vitest + coverage, build, `npm audit` | a test or check fails, a critical npm advisory |
+| Backend integration tests | `mvn verify -DskipUTs`, Testcontainers (Postgres, Redis, Kafka, MinIO, Mailpit) | an IT fails |
+| SonarQube ∥ Dependency-Check | backend + frontend analysis, each followed by its quality gate "SeatLock way" ∥ NVD update (3 attempts) + aggregate scan | a gate is not OK; a dependency CVE with CVSS ≥ 9 |
+| Publish Maven | `deploy -DskipTests -DskipITs` to Nexus (main: snapshots, tags: releases) | the upload fails |
+| Docker build | the six images, `localhost:8092/seatlock/<name>:<sha>` | a build fails |
+| Trivy | every image, scanned from a `docker save` tarball (no Docker socket) | a CRITICAL with a fix available |
+| Push images | main: `:<sha>` + `:main-latest`; tag `vX.Y.Z`: `:<sha>` + `:X.Y.Z` | the push fails |
+
+- **Branches:** every branch runs everything up to Trivy; only `main` and release tags publish. Each branch gets its
+  own Sonar projects (`seatlock-backend-<branch>`), so main's results are never overwritten.
+- **Triggers:** the multibranch job scans GitHub every 2 minutes (GitHub cannot reach this laptop, so no webhook).
+- **Results:** `build-summary.md` (stage times, tests, coverage, gates, CVE counts, pushed images and digests), JUnit
+  and coverage reports, the Dependency-Check view, Trivy reports, and a Slack message in `#seatlock-ci` for
+  failures, "back to normal" and green `main` builds, naming the failing stage.
+- **Status badge:** the embeddable-build-status plugin serves
+  `http://localhost:8090/buildStatus/icon?job=seatlock%2Fmain`; it is not embedded here because GitHub cannot reach
+  this laptop's Jenkins.
+- **Typical times:** about 10 minutes for a `main` build with warm caches (the first run also downloads the NVD and
+  the Trivy database once).
+
+Design and the findings of the first runs: [docs/progress/P13.md](docs/progress/P13.md) and
+[docs/interview-notes.md](docs/interview-notes.md#p13--ci-jenkins-sonarqube-nexus-dependency-check-trivy).
 
 ## Deployment
 
