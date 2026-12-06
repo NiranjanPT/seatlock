@@ -1,0 +1,137 @@
+# SeatLock's single entry point: the SPA, the REST API (/api) and the STOMP WebSocket (/ws) on ONE origin.
+#
+# Same origin means: no CORS at all, and the HttpOnly refresh cookie (SameSite=Strict, Path=/api/v1/auth; CLAUDE.md
+# decision 11) is a first-party cookie. Vite's dev proxy does the same locally (vite.config.ts).
+#
+# This file is a template: the image's entrypoint fills in ${...} from the environment at start-up (envsubst, only
+# variables that are set, so nginx's own $variables stay as they are). It is included inside nginx's http { } block.
+#   GATEWAY_UPSTREAM       host:port of the API gateway (compose: gateway:8080; Kubernetes: its Service)
+#   NGINX_LOCAL_RESOLVERS  the container's DNS servers, read from /etc/resolv.conf by the entrypoint
+#   PUBLIC_HOST, S3_PUBLIC_ENDPOINT: used by the CSP in security-headers.inc
+
+server_tokens off;
+
+# Re-resolve the gateway's name every 10 s (`resolve` below). A recreated gateway container or pod gets a new IP;
+# without this nginx would keep the IP it saw at start-up and answer 502 until restarted.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+
+upstream gateway {
+    zone gateway 64k;
+    server ${GATEWAY_UPSTREAM} resolve;
+    # Reuse connections to the gateway instead of a TCP handshake per request (needs HTTP/1.1 and an empty
+    # Connection header in the proxied request, see /api/)
+    keepalive 16;
+}
+
+# WebSocket upgrade: forward "Connection: upgrade" only when the client asked for an upgrade
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Compress the static files only (see `gzip off` in /api/ and /ws: BREACH)
+gzip on;
+gzip_comp_level 5;
+gzip_min_length 1024;
+gzip_vary on;
+gzip_types text/plain text/css application/javascript image/svg+xml;
+
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    charset utf-8;
+
+    # Largest request body, the same as the gateway's MAX_REQUEST_SIZE (1 MB). Posters do not pass through here: the
+    # browser uploads them straight to S3/MinIO with a presigned URL.
+    client_max_body_size 1m;
+
+    # ------------------------------------------------------------------ health (answered by nginx itself)
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # ------------------------------------------------------------------ never served
+    # The services' internal APIs and management endpoints are not part of the public surface (the gateway refuses
+    # them too). Without these two blocks the SPA fallback below would answer them with index.html and a 200.
+    location ^~ /internal/ {
+        include /etc/nginx/conf.d/security-headers.inc;
+        return 404;
+    }
+    location ^~ /actuator {
+        include /etc/nginx/conf.d/security-headers.inc;
+        return 404;
+    }
+
+    # ------------------------------------------------------------------ REST API → gateway
+    location /api/ {
+        proxy_pass http://gateway;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        # Host as the browser sent it: the gateway then sees Origin = its own origin (same-origin requests, the
+        # WebSocket origin check passes) exactly as behind Vite's proxy (changeOrigin: false)
+        proxy_set_header Host $http_host;
+        # The gateway trusts exactly one proxy (TRUSTED_PROXIES=1): it takes the client address from the LAST entry,
+        # the one nginx appends, so a client cannot spoof its address by sending its own X-Forwarded-For
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Above the gateway's own 10 s backend timeout, so the gateway (with a proper 504 problem) times out first
+        proxy_read_timeout 30s;
+        # API responses carry tokens next to data a client can influence: compressing them would enable BREACH
+        gzip off;
+        # nginx's OWN errors only (gateway down or not answering); the gateway's problem responses pass unchanged
+        error_page 502 503 504 = @gateway_unavailable;
+    }
+
+    location @gateway_unavailable {
+        default_type application/problem+json;
+        add_header Retry-After 5 always;
+        add_header Cache-Control "no-store" always;
+        return 503 '{"type":"urn:seatlock:problem:service-unavailable","title":"Service Unavailable","status":503,"detail":"The service is temporarily unavailable; please try again"}';
+    }
+
+    # ------------------------------------------------------------------ STOMP WebSocket → gateway → booking-service
+    location = /ws {
+        proxy_pass http://gateway;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # An idle socket is not dead: STOMP heart-beats every 10 s keep it alive. nginx's default 60 s would still cut
+        # quiet sockets now and then; one hour is far above any heart-beat gap.
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+        gzip off;
+    }
+
+    # ------------------------------------------------------------------ the SPA
+    # Hashed build output (index-<hash>.js): the name changes with the content, so browsers may keep it for a year.
+    # A missing file is a real 404, never index.html: that would be cached for a year under a script's name.
+    location /assets/ {
+        try_files $uri =404;
+        include /etc/nginx/conf.d/security-headers.inc;
+        # Not `always`: only a successful response may be cached for a year. A 404 (e.g. an old tab asking for a file
+        # a newer deploy removed) must not be stored under that name.
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # index.html is never cached without asking: after a deploy the browser must see the new asset names at once.
+    # "no-cache" still allows a cheap 304 revalidation (ETag).
+    location = /index.html {
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # Client-side routes (/movies/<id>, /admin/...) are not files: serve index.html and let React Router render them,
+    # so a reload or a shared deep link works.
+    location / {
+        try_files $uri /index.html;
+        include /etc/nginx/conf.d/security-headers.inc;
+        add_header Cache-Control "no-cache" always;
+    }
+}

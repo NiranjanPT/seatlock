@@ -1,0 +1,25 @@
+# Security headers for every page and static file (included in each static location of default.conf: nginx drops the
+# add_header directives of an outer level in any location that has its own add_header, so they are repeated by
+# include). /api and /ws keep the gateway's own headers. `always`: also on 404 and other errors.
+#
+# Rendered from the environment at start-up; the hosts are never written into the nginx files:
+#   PUBLIC_HOST         the host the browser uses for this site, e.g. localhost:8088 (WebSocket: ws:// and wss://)
+#   S3_PUBLIC_ENDPOINT  where posters live, e.g. http://localhost:9002 (MinIO) or https://<bucket>.s3.<region>.amazonaws.com
+#
+# Content-Security-Policy, directive by directive:
+#   default-src 'self'        anything not listed below: this origin only
+#   script-src 'self'         no inline scripts, no eval, no CDNs (Vite bundles everything into /assets)
+#   style-src 'self'          the bundled CSS file only (React's style props use the CSSOM, which CSP does not block)
+#   img-src                   posters: /api/v1/movies/<id>/poster on this origin redirects (302) to S3; blob: for the
+#                             upload preview (URL.createObjectURL), data: for small inline images
+#   connect-src               XHR/fetch to /api, the STOMP WebSocket, and the presigned poster PUT straight to S3
+#   object-src 'none'         no plugins
+#   base-uri 'self'           an injected <base> cannot redirect relative URLs
+#   form-action 'self'        forms only post here
+#   frame-ancestors 'none'    no site may frame this one (clickjacking); X-Frame-Options for older browsers
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: ${S3_PUBLIC_ENDPOINT}; connect-src 'self' ws://${PUBLIC_HOST} wss://${PUBLIC_HOST} ${S3_PUBLIC_ENDPOINT}; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;
+add_header Cross-Origin-Opener-Policy "same-origin" always;
