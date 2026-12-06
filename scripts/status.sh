@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# `make status`: everything SeatLock runs on this machine, in four groups.
+# `make status`: everything SeatLock runs on this machine, in five groups.
 #   1. infra containers (docker-compose.yml) with their health
 #   2. app containers (docker-compose.app.yml) with their health, if any exist
 #   3. the local JVMs started by `make run` (scripts/run-local.sh)
 #   4. the dev tools (devtools/docker-compose.yml: Jenkins, SonarQube, Nexus) with their health
+#   5. Kubernetes (minikube, ArgoCD, the seatlock-dev pods; scripts/k8s-status.sh)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -42,3 +43,6 @@ scripts/run-local.sh status
 echo
 echo "Dev tools (devtools/docker-compose.yml)"
 show DEVTOOLS_COMPOSE "${DEVTOOLS[@]}"
+echo
+echo "Kubernetes (minikube, ArgoCD: make k8s-status)"
+scripts/k8s-status.sh --brief

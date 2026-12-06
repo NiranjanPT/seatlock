@@ -15,10 +15,11 @@ GIT_SHA ?= $(shell git rev-parse --short HEAD)$(shell git diff --quiet HEAD -- |
 VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<version>\(.*\)</version>.*:\1:p;}' pom.xml)
 
 .PHONY: help infra-up infra-down infra-ps build test run stop status smoke fe-install fe-dev fe-lint fe-test fe-build \
-        images app-guard app-up app-down app-logs app-ps devtools-up devtools-down devtools-status
+        images app-guard app-up app-down app-logs app-ps devtools-up devtools-down devtools-status \
+        k8s-up k8s-down k8s-secrets k8s-tls k8s-push-minio argocd-up k8s-status
 
 help: ## List the available targets
-	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 # Create the local, git-ignored .env from the template the first time only (never overwrites your edits)
 .env:
@@ -114,3 +115,28 @@ devtools-down: ## Stop and remove the dev-tool containers (every volume is kept;
 
 devtools-status: ## Show the dev-tool containers and their health
 	$(DEVTOOLS) ps -a
+
+# ---- Kubernetes (minikube + ArgoCD; the chart and the ArgoCD apps live in ../seatlock-gitops, GITOPS_DIR overrides).
+#      Order on a new cluster: k8s-up, k8s-secrets, k8s-tls, k8s-push-minio, argocd-up. After that, git deploys:
+#      every green main build bumps the image tag in seatlock-gitops and ArgoCD rolls it out.
+
+k8s-up: ## Start minikube (4 CPU, 6 GB, K8s v1.37.0, ingress + metrics-server), attach Nexus, check the pull path
+	scripts/k8s-up.sh
+
+k8s-down: ## Stop minikube (keeps the cluster and its data; deleting it is a deliberate manual step)
+	minikube stop
+
+k8s-secrets: .env ## Create/update the app Secrets in seatlock-dev from .env (+ the seatlock-pull password prompt)
+	scripts/k8s-secrets.sh
+
+k8s-tls: ## mkcert certificate for seatlock.local, s3., argocd., mail. -> Secret seatlock-tls (seatlock-dev, argocd)
+	scripts/k8s-tls.sh
+
+k8s-push-minio: ## Push seatlock/minio:2025-10-15 to Nexus if it is not there yet (seatlock-ci password prompt)
+	scripts/k8s-push-minio.sh
+
+argocd-up: ## Install/upgrade ArgoCD (pinned in seatlock-gitops) and apply the app-of-apps
+	scripts/argocd-up.sh
+
+k8s-status: ## minikube, ArgoCD sync/health, pods, image tag, HPA, Nexus attachment, free disk
+	@scripts/k8s-status.sh
