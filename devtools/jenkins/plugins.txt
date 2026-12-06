@@ -2,13 +2,16 @@
 # Every entry is pinned, transitive dependencies included, so an image build installs exactly this set.
 #
 # Top-level plugins (the rest are their dependencies):
-#   Pipeline:      workflow-aggregator, pipeline-graph-view, pipeline-stage-view, pipeline-utility-steps,
+#   Pipeline:      workflow-aggregator, pipeline-graph-view, pipeline-utility-steps,
 #                  pipeline-github-lib, docker-workflow, credentials-binding, timestamper, ws-cleanup, build-timeout
 #   SCM:           git, github-branch-source
 #   As code:       configuration-as-code (JCasC), job-dsl (the jobs), config-file-provider (Maven settings.xml)
 #   Reports:       junit, coverage (JaCoCo + Cobertura), dependency-check-jenkins-plugin, embeddable-build-status
 #   Integrations:  sonar, slack, email-ext, mailer, aws-credentials, kubernetes-cli
 #   Security/UI:   matrix-auth, ldap, antisamy-markup-formatter, dark-theme; ssh-slaves, cloudbees-folder, gradle
+#
+# Not installed: pipeline-stage-view (+ pipeline-rest-api, pipeline-graph-analysis). Its Stage View ignores declarative's
+# "skipped for failure" tag and draws skipped stages as failed; Pipeline Graph View shows them as skipped.
 #
 # To upgrade: bump the versions here (all together, from one update-center snapshot), rebuild, `make devtools-up`.
 antisamy-markup-formatter:173.v680e3a_b_69ff3
@@ -87,7 +90,6 @@ nimbus-jose-jwt-api:10.11-15.v24b_c5b_fddeb_d
 okhttp-api:5.5.0-242.v1482d48d3ea_3
 pipeline-build-step:609.v509153b_3e9ed
 pipeline-github-lib:65.v203688e7727e
-pipeline-graph-analysis:254.v0f63a_a_447dca_
 pipeline-graph-view:1053.v9df19e6ceed2
 pipeline-groovy-lib:822.vc95f70dea_db_7
 pipeline-input-step:568.v0c9db_2652741
@@ -95,10 +97,8 @@ pipeline-milestone-step:152.v6e22b_8cfc66c
 pipeline-model-api:2.2293.v6e7193cec599
 pipeline-model-definition:2.2293.v6e7193cec599
 pipeline-model-extensions:2.2293.v6e7193cec599
-pipeline-rest-api:2.41
 pipeline-stage-step:345.va_96187909426
 pipeline-stage-tags-metadata:2.2293.v6e7193cec599
-pipeline-stage-view:2.41
 pipeline-utility-steps:3.810.va_7672d206740
 plain-credentials:199.v9f8e1f741799
 plugin-util-api:7.1403.vd380b_c42e90c
