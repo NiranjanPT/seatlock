@@ -9,7 +9,9 @@
 // Branches: main publishes Maven snapshots and pushes images (:<sha>, :main-latest); a tag vX.Y.Z (built by hand)
 // publishes the release; any other branch builds, tests, analyses and scans, but publishes nothing.
 // Trigger: the multibranch job scans GitHub every 2 minutes (GitHub cannot reach this laptop: no webhook).
-@Library('seatlock-lib@main') _
+// The library is pinned to a release tag, so a library change never reaches main unannounced: to upgrade, tag the
+// library (vX.Y.Z, its own job tests it) and bump the tag here in a commit; this build then proves the new version.
+@Library('seatlock-lib@v1.0.0') _
 
 pipeline {
     agent any

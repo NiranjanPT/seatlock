@@ -70,7 +70,9 @@
         <dependency-check.version>13.0.0</dependency-check.version>
 
         <!-- -DskipUTs skips only the unit tests (Surefire), so CI can run the ITs as their own stage after the unit tests
-             without running those twice. -DskipTests still skips both, -DskipITs only the ITs. -->
+             without running those twice. -DskipITs skips only the ITs (Failsafe). To skip both, pass both: -DskipTests
+             alone no longer skips the ITs, because Failsafe 3.6.x does not bind its skipTests to that property (CI's
+             Publish Maven ran every IT again until P13). `make build` (package) never reaches the ITs anyway. -->
         <skipUTs>false</skipUTs>
 
         <!-- SonarQube (backend project). The project key and name come from the pipeline (main and branches differ).
