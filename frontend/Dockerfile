@@ -21,9 +21,31 @@ COPY . .
 RUN npm run build
 
 # ------------------------------------------------------------------------------------------------ 2. serve with nginx
-# nginx-unprivileged: runs as uid 101 and listens on 8080 (no root needed to bind a port below 1024).
-# The stable line (even minor), pinned to the exact patch release.
-FROM nginxinc/nginx-unprivileged:1.30.6-alpine3.24
+# The official nginx image, stable line (even minor), pinned by tag AND digest: the tag says what it is, the digest
+# makes the bytes immutable (a re-pushed tag cannot change what we build on; supply-chain incidents like Trivy's in
+# March 2026 are why). The digest is the multi-arch index's. To bump: pick the new tag on Docker Hub, then
+#   docker buildx imagetools inspect nginx:<tag>    -> "Digest: sha256:..." (the index, first line)
+# and replace both here in one commit; CI's Trivy stage then scans the result.
+# Until P13 this was nginxinc/nginx-unprivileged, which stopped at 1.30.6 (19 Oct 2026) while 1.30.7/1.30.8 fixed 4
+# CRITICAL nginx CVEs: the official image is rebuilt promptly, so we make it unprivileged ourselves (below).
+FROM nginx:1.30.8-alpine3.24@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+
+# Run unprivileged as uid 101 ("nginx", already in the image), the same changes nginx-unprivileged makes:
+# - no `user` directive (only root may switch users) and the pid file in /tmp;
+# - temporary files in /tmp instead of /var/cache/nginx;
+# - the stock default.conf (a server on port 80) removed: our template renders the only server, on 8080 (a port
+#   above 1024, so no root and no NET_BIND_SERVICE capability);
+# - the entrypoint renders the templates into /etc/nginx/conf.d at start-up, so that directory (and
+#   /var/cache/nginx) belong to uid 101; the rest of /etc/nginx stays root-owned and read-only for the process.
+# P14 (readOnlyRootFilesystem): emptyDir on /etc/nginx/conf.d, /tmp and /var/cache/nginx.
+RUN set -eux; \
+    sed -i '/^user /d' /etc/nginx/nginx.conf; \
+    sed -i 's,^pid .*,pid        /tmp/nginx.pid;,' /etc/nginx/nginx.conf; \
+    sed -i '/^http {/a\    client_body_temp_path /tmp/client_temp;\n    proxy_temp_path /tmp/proxy_temp;\n    fastcgi_temp_path /tmp/fastcgi_temp;\n    uwsgi_temp_path /tmp/uwsgi_temp;\n    scgi_temp_path /tmp/scgi_temp;' /etc/nginx/nginx.conf; \
+    rm /etc/nginx/conf.d/default.conf; \
+    chown -R 101:0 /etc/nginx/conf.d /var/cache/nginx; \
+    chmod -R g+w /etc/nginx/conf.d /var/cache/nginx
+USER 101
 
 # The official entrypoint renders /etc/nginx/templates/*.template into /etc/nginx/conf.d/ with envsubst at start-up,
 # substituting only variables that are set in the environment, so nginx's own $uri, $http_host, ... stay untouched.
