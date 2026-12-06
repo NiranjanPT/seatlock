@@ -3,6 +3,8 @@
 node_modules/
 dist/
 coverage/
+reports/
+.scannerwork/
 playwright-report/
 test-results/
 .vite/

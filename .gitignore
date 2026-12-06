@@ -12,6 +12,9 @@ replay_pid*
 node_modules/
 dist/
 coverage/
+# Vitest JUnit report in CI (frontend/vite.config.ts) and the sonar-scanner work dir
+frontend/reports/
+.scannerwork/
 .vite/
 playwright-report/
 test-results/
