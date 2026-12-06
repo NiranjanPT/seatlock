@@ -1,0 +1,35 @@
+# Build context = the repository root (docker/spring-service.Dockerfile). Everything listed here is never sent to the
+# Docker daemon: faster builds, and no secrets or local state can end up in an image layer by accident.
+# The frontend image has its own context (frontend/) and its own frontend/.dockerignore.
+
+# Secrets and local configuration
+.env
+.env.*
+**/*.pem
+**/*.key
+
+# Build output and dependencies (the image builds its own)
+**/target/
+**/node_modules/
+.run/
+
+# Not needed by the backend build
+frontend/
+docs/
+infra/
+scripts/
+**/*.md
+Makefile
+docker-compose*.yml
+
+# Tests are not compiled in the image (CI runs them), so a test-only change does not rebuild any image
+**/src/test/
+
+# Version control and IDE files
+.git/
+.gitignore
+.idea/
+.vscode/
+**/*.iml
+.editorconfig
+.cache/
