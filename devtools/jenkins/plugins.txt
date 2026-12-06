@@ -4,7 +4,7 @@
 # Top-level plugins (the rest are their dependencies):
 #   Pipeline:      workflow-aggregator, pipeline-graph-view, pipeline-utility-steps,
 #                  pipeline-github-lib, docker-workflow, credentials-binding, timestamper, ws-cleanup, build-timeout
-#   SCM:           git, github-branch-source
+#   SCM:           git, github-branch-source, basic-branch-build-strategies (renovate/* branches: by hand only)
 #   As code:       configuration-as-code (JCasC), job-dsl (the jobs), config-file-provider (Maven settings.xml)
 #   Reports:       junit, coverage (JaCoCo + Cobertura), dependency-check-jenkins-plugin, embeddable-build-status
 #   Integrations:  sonar, slack, email-ext, mailer, aws-credentials, kubernetes-cli
@@ -24,6 +24,8 @@ aws-java-sdk-ec2:1.12.780-480.v4a_0819121a_9e
 aws-java-sdk-minimal:1.12.780-480.v4a_0819121a_9e
 aws-java-sdk2-core:2.56.0-80.v7a_7cdf2f4dc8
 aws-java-sdk2-ec2:2.56.0-80.v7a_7cdf2f4dc8
+# Added 6 Dec 2026 (P14): needs core 2.504.3, branch-api 2.1268, scm-api 724, structs 362, commons-lang3-api 3.20 (all met)
+basic-branch-build-strategies:317.v85b_331d6cc42
 bootstrap5-api:5.3.9-1156.va_4c7fef67c56
 bouncycastle-api:2.30.1.87-312.v7904f076cdfd
 branch-api:2.1303.v9f3b_95dc329d

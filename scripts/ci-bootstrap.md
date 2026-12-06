@@ -69,6 +69,11 @@ The pipeline expects exactly these IDs. Kind and value for each:
 | `sonar-webhook-secret` | Secret text | contents of `devtools/.secrets/sonar-webhook-secret` | **new** |
 | `nvd-api-key` | Secret text | NVD API key (https://nvd.nist.gov/developers/request-an-api-key) | exists |
 | `slack-token` | Secret text | Slack bot token for workspace `niranjan-devops` (channel `#seatlock-ci`) | exists |
+| `github-gitops-push` | Username with password | GitHub user + a **fine-grained** token for `seatlock-gitops` only, permission Contents: read and write (P14) | exists (6 Dec 2026) |
+
+`github-gitops-push` is used only by the gitops bump (seatlock-lib `gitopsBump`): it commits the new image tag to
+seatlock-gitops, which ArgoCD deploys. It is separate from `github-creds` on purpose: the token that can change what
+runs in the cluster cannot touch the application repositories, and the checkout token every build uses cannot deploy.
 
 Then delete the two files:
 ```bash
@@ -88,8 +93,21 @@ JENKINS_API_TOKEN=<token>
 It lets scripts (and Claude Code) start builds and read stage times through the REST API. Revoke it when P13 is done.
 
 ## Why there is no webhook from GitHub
-GitHub cannot reach a laptop behind NAT. The multibranch job `seatlock` scans the repository every 2 minutes instead
-(`periodicFolderTrigger`, casc.yaml). It builds every new commit of every branch; a release tag is built by hand.
+GitHub cannot reach a laptop behind NAT. The multibranch jobs `seatlock` and `seatlock-gitops` scan their repositories
+every 2 minutes instead (`periodicFolderTrigger`, casc.yaml). They build every new commit of every branch, except
+`renovate/*` (below); a release tag is built by hand.
+
+## Renovate pull requests: run their pipeline by hand before merging
+Renovate (the Mend GitHub App, `renovate.json` in each repository) opens dependency pull requests weekly and never
+merges them. Its branches are named `renovate/...`.
+- **`seatlock` and `seatlock-gitops`**: `renovate/*` branches are discovered but **never built automatically**
+  (`buildStrategies` in casc.yaml, plugin basic-branch-build-strategies): a full pipeline for every bump would load
+  this laptop for nothing.
+- **Before merging a Renovate pull request**, open Jenkins → the job → the `renovate/...` branch → **Build Now**, and
+  merge only when it is green (tests, quality gates, Dependency-Check and Trivy: Trivy is the real test of a base-image
+  bump). A branch build publishes nothing and deploys nothing.
+- **`seatlock-jenkins-lib`**: its job builds `main` only. Run `./mvnw test` on the Renovate branch (or the command in
+  its README) before merging.
 
 ## Security trade-off, said out loud
 Jenkins gets the host's `/var/run/docker.sock` (and so do its agent containers): whoever can run a pipeline here

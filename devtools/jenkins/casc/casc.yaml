@@ -114,6 +114,69 @@ jobs:
                 }
               }
             }
+            // Which discovered branches build AUTOMATICALLY (basic-branch-build-strategies). Renovate's dependency
+            // branches (renovate/*) are discovered but never started on their own: a full pipeline per bump would load
+            // this laptop for nothing. A person runs one by hand (Build Now) before merging its pull request.
+            // Tags match no strategy, so they stay "by hand only" as before.
+            buildStrategies {
+              buildNamedBranches {
+                filters {
+                  wildcards {
+                    includes('*')
+                    excludes('renovate/*')
+                    caseSensitive(true)
+                  }
+                }
+              }
+            }
+          }
+        }
+        factory {
+          workflowBranchProjectFactory {
+            scriptPath('Jenkinsfile')
+          }
+        }
+        triggers {
+          periodicFolderTrigger {
+            interval('2m')
+          }
+        }
+        orphanedItemStrategy {
+          discardOldItems {
+            daysToKeep(7)
+          }
+        }
+      }
+
+      multibranchPipelineJob('seatlock-gitops') {
+        displayName('seatlock-gitops')
+        description('The Helm chart and ArgoCD manifests (github.com/NiranjanPT/seatlock-gitops): helm lint, helm ' +
+                    'template and kubeconform for every branch, before ArgoCD can sync it. Scanned every 2 minutes.')
+        branchSources {
+          branchSource {
+            source {
+              git {
+                id('seatlock-gitops-github')
+                remote('https://github.com/NiranjanPT/seatlock-gitops.git')
+                // Read access is enough: this job only validates; the pipeline's gitopsBump pushes with its own
+                // credential (github-gitops-push)
+                credentialsId('github-creds')
+                traits {
+                  gitBranchDiscovery()
+                }
+              }
+            }
+            buildStrategies {
+              buildNamedBranches {
+                filters {
+                  wildcards {
+                    includes('*')
+                    excludes('renovate/*')
+                    caseSensitive(true)
+                  }
+                }
+              }
+            }
           }
         }
         factory {
