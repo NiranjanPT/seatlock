@@ -38,14 +38,25 @@ It is idempotent: a re-run also rotates both passwords.
    ```bash
    devtools/sonar/provision.sh
    ```
-   It asks for the admin password (or an admin token `squ_...`). It creates:
+   It asks for the admin password (or an admin token `squ_...`). It creates or repairs:
    - the quality gate **SeatLock way** (the default gate);
    - the projects `seatlock-backend` and `seatlock-frontend`;
-   - the user `jenkins-ci` (Execute Analysis + Create Projects) with a user token `jenkins-ci-<timestamp>`
-     (older `jenkins-ci-*` tokens are revoked on a re-run);
-   - the webhook `jenkins` → `http://jenkins:8080/sonarqube-webhook/`, with a secret.
+   - the user `jenkins-ci` (Execute Analysis + Create Projects) with a user token `jenkins-ci-<timestamp>`;
+   - webhook validation: `sonar.validateWebhooks` stays **on**, and `sonar.validateWebhooks.allowedAddresses` is set to
+     the `seatlock-devtools` Docker subnet only (read from `docker network inspect`). SonarQube refuses webhooks to
+     private addresses otherwise ("Invalid URL: ... private network addresses");
+   - the webhook `Jenkins` → `http://jenkins:8080/sonarqube-webhook/`, with a secret. SonarQube reaches Jenkins by
+     its compose service name on that network.
 
-   The token and the webhook secret are written to `devtools/.secrets/` (git-ignored, mode 600).
+   The first run writes the token and the webhook secret to `devtools/.secrets/` (git-ignored, mode 600; the script
+   refuses to write there if `git check-ignore` does not confirm it).
+
+   **Re-runs keep the secrets:**
+   - An existing `jenkins-ci-*` token and an existing webhook (with its secret) are left unchanged, so Jenkins needs
+     no update. Everything else is checked and repaired.
+   - If only the webhook's name or URL is wrong, the script asks for the current secret (`read -s`) and keeps it.
+   - `devtools/sonar/provision.sh --rotate` replaces both: it revokes the old `jenkins-ci-*` tokens and issues a new
+     one, gives the webhook a new secret and writes both files. Then update both Jenkins credentials.
 
 ## 3. Jenkins credentials (http://localhost:8090 → Manage Jenkins → Credentials → System → Global)
 The pipeline expects exactly these IDs. Kind and value for each:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Configures SonarQube for SeatLock CI through its Web API. Idempotent: every step checks what exists and only adds
-# what is missing, so it is safe to run again; a re-run also rotates the CI token and the webhook secret.
+# or repairs what is missing, so it is safe to run again (see "Re-runs" below for the token and the webhook).
 #
 #   devtools/sonar/provision.sh          (SonarQube must be up: make devtools-up)
 #
@@ -16,19 +16,32 @@
 #     one branch per project, so CI sends other branches to their own throwaway keys (seatlock-backend-<branch>);
 #   - user jenkins-ci with only "Execute Analysis" + "Create Projects" (for those branch keys), and a USER token for
 #     it (see the token step for why not a global analysis token);
-#   - webhook "jenkins" -> http://jenkins:8080/sonarqube-webhook/ with a secret, for waitForQualityGate.
+#   - webhook validation stays on, with only the seatlock-devtools Docker subnet allowed (SonarQube refuses private
+#     addresses otherwise), and the webhook "Jenkins" -> http://jenkins:8080/sonarqube-webhook/ with a secret, which
+#     ends waitForQualityGate as soon as the analysis is processed.
 #
-# Output: devtools/.secrets/sonar-token and devtools/.secrets/sonar-webhook-secret (git-ignored, mode 600).
-# Put them into the Jenkins credentials `sonar-token` and `sonar-webhook-secret` (Secret text), then delete the files:
-#   shred -u devtools/.secrets/sonar-token devtools/.secrets/sonar-webhook-secret
+# Re-runs change nothing that Jenkins depends on: an existing jenkins-ci token and an existing webhook (with its
+# secret) are left as they are. Pass --rotate to replace both: a new token and a new webhook secret, written to
+# devtools/.secrets/ (git-ignored, mode 600). The first run writes both files anyway (there is nothing to keep).
+#   devtools/sonar/provision.sh            first run, or check/repair everything else
+#   devtools/sonar/provision.sh --rotate   new token + new webhook secret (then update both Jenkins credentials)
+# Put the files into the Jenkins credentials `sonar-token` and `sonar-webhook-secret` (Secret text), then:
+#   shred -u devtools/.secrets/*
 set -euo pipefail
+
+ROTATE=false
+case "${1:-}" in
+  "") ;;
+  --rotate) ROTATE=true ;;
+  *) echo "usage: $0 [--rotate]" >&2; exit 2 ;;
+esac
 
 SONAR_URL="${SONAR_URL:-http://localhost:9000}"
 GATE="SeatLock way"
 CI_USER="jenkins-ci"
 TOKEN_PREFIX="jenkins-ci-"
 TOKEN_NAME="${TOKEN_PREFIX}$(date +%Y%m%d-%H%M%S)"
-WEBHOOK_NAME="jenkins"
+WEBHOOK_NAME="Jenkins"
 WEBHOOK_URL="http://jenkins:8080/sonarqube-webhook/"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SECRETS="$ROOT/devtools/.secrets"
@@ -182,38 +195,104 @@ echo "== Token for Jenkins (user token of $CI_USER)"
 tokens="$(api GET /api/user_tokens/search --get --data-urlencode "login=$CI_USER")" || die "could not list tokens"
 old="$(json "the token list" "'\n'.join(t['name'] for t in d['userTokens'] if t['name'].startswith('$TOKEN_PREFIX'))" <<<"$tokens")" \
   || die "could not read the token list"
-while IFS= read -r name; do
-  [[ -n "$name" ]] || continue
-  api POST /api/user_tokens/revoke --data-urlencode "login=$CI_USER" --data-urlencode "name=$name" >/dev/null \
-    || die "could not revoke the old token $name"
-  echo "  revoked old token $name"
-done <<<"$old"
-generated="$(api POST /api/user_tokens/generate --data-urlencode "login=$CI_USER" --data-urlencode "name=$TOKEN_NAME" \
-  --data-urlencode "type=USER_TOKEN")" || die "could not generate the token"
-json "the new token" 'd["token"]' <<<"$generated" > "$SECRETS/sonar-token" || die "no token in the response"
-unset generated
-[[ -s "$SECRETS/sonar-token" ]] || die "the token file is empty"
-chmod 600 "$SECRETS/sonar-token"
-echo "  $TOKEN_NAME written to devtools/.secrets/sonar-token -> Jenkins credential 'sonar-token' (Secret text)"
-
-echo "== Webhook '$WEBHOOK_NAME' -> $WEBHOOK_URL"
-openssl rand -hex 32 | tr -d '\n' > "$SECRETS/sonar-webhook-secret"
-chmod 600 "$SECRETS/sonar-webhook-secret"
-hooks="$(api GET /api/webhooks/list)" || die "could not list webhooks"
-key="$(json "the webhook list" "next((w['key'] for w in d['webhooks'] if w['name'] == '$WEBHOOK_NAME'), '')" <<<"$hooks")" \
-  || die "could not read the webhook list"
-if [[ -n "$key" ]]; then
-  api POST /api/webhooks/update --data-urlencode "webhook=$key" --data-urlencode "name=$WEBHOOK_NAME" \
-    --data-urlencode "url=$WEBHOOK_URL" --data-urlencode "secret@$SECRETS/sonar-webhook-secret" >/dev/null \
-    || die "could not update the webhook"
-  echo "  updated (new secret)"
+if [[ -n "$old" && "$ROTATE" == false ]]; then
+  echo "  kept: $(tr '\n' ' ' <<<"$old")(Jenkins already holds it; --rotate replaces it)"
 else
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    api POST /api/user_tokens/revoke --data-urlencode "login=$CI_USER" --data-urlencode "name=$name" >/dev/null \
+      || die "could not revoke the old token $name"
+    echo "  revoked old token $name"
+  done <<<"$old"
+  generated="$(api POST /api/user_tokens/generate --data-urlencode "login=$CI_USER" --data-urlencode "name=$TOKEN_NAME" \
+    --data-urlencode "type=USER_TOKEN")" || die "could not generate the token"
+  json "the new token" 'd["token"]' <<<"$generated" > "$SECRETS/sonar-token" || die "no token in the response"
+  unset generated
+  [[ -s "$SECRETS/sonar-token" ]] || die "the token file is empty"
+  chmod 600 "$SECRETS/sonar-token"
+  echo "  $TOKEN_NAME written to devtools/.secrets/sonar-token -> Jenkins credential 'sonar-token' (Secret text)"
+fi
+
+# Webhook validation stays ON: SonarQube refuses webhook URLs on private networks unless they are allowed explicitly.
+# Allowed: exactly the dev tools' Docker network (where `jenkins` lives), nothing else.
+echo "== Webhook validation (sonar.validateWebhooks stays on; only the seatlock-devtools subnet is allowed)"
+subnet="$(docker network inspect seatlock-devtools --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null \
+  | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' | head -1)" \
+  || true
+[[ -n "$subnet" ]] || die "could not read the IPv4 subnet of the docker network seatlock-devtools (make devtools-up?)"
+KEY_VALIDATE="sonar.validateWebhooks"
+KEY_ALLOWED="sonar.validateWebhooks.allowedAddresses"
+values="$(api GET /api/settings/values --get --data-urlencode "keys=$KEY_VALIDATE,$KEY_ALLOWED")" \
+  || die "could not read the webhook validation settings"
+validate="$(json "the settings" "next((x.get('value', '') for x in d['settings'] if x['key'] == '$KEY_VALIDATE'), '')" <<<"$values")"
+if [[ "$validate" == "false" ]]; then
+  api POST /api/settings/set --data-urlencode "key=$KEY_VALIDATE" --data-urlencode "value=true" >/dev/null \
+    || die "could not switch webhook validation back on"
+  echo "  $KEY_VALIDATE was false: set to true"
+else
+  echo "  $KEY_VALIDATE: on"
+fi
+current="$(json "the settings" "','.join(next((x.get('values') or ([x['value']] if x.get('value') else []) for x in d['settings'] if x['key'] == '$KEY_ALLOWED'), []))" <<<"$values")"
+if [[ "$current" == "$subnet" ]]; then
+  echo "  $KEY_ALLOWED: $subnet (unchanged)"
+else
+  defs="$(api GET /api/settings/list_definitions)" || die "could not read the setting definitions"
+  json "the setting definitions" "any(x['key'] == '$KEY_ALLOWED' for x in d['definitions'])" <<<"$defs" \
+    || die "this SonarQube has no setting $KEY_ALLOWED"
+  if json "the setting definitions" "any(x['key'] == '$KEY_ALLOWED' and x.get('multiValues') for x in d['definitions'])" <<<"$defs"; then
+    param="values=$subnet"
+  else
+    param="value=$subnet"
+  fi
+  api POST /api/settings/set --data-urlencode "key=$KEY_ALLOWED" --data-urlencode "$param" >/dev/null \
+    || die "could not set $KEY_ALLOWED"
+  echo "  $KEY_ALLOWED: '${current}' -> $subnet"
+fi
+
+# The webhook: created once with a new secret. An existing one (matched by URL or by name, any case) is left alone,
+# secret included, unless --rotate; if only its name or URL is off, it is repaired with the secret you type in.
+echo "== Webhook '$WEBHOOK_NAME' -> $WEBHOOK_URL"
+hooks="$(api GET /api/webhooks/list)" || die "could not list webhooks"
+found="$(json "the webhook list" "next(('%s|%s|%s|%s' % (w['key'], w['name'], w['url'], w.get('hasSecret', False)) for w in d['webhooks'] if w['url'] == '$WEBHOOK_URL' or w['name'].lower() == '$WEBHOOK_NAME'.lower()), '')" <<<"$hooks")" \
+  || die "could not read the webhook list"
+new_secret() {
+  openssl rand -hex 32 | tr -d '\n' > "$SECRETS/sonar-webhook-secret"
+  chmod 600 "$SECRETS/sonar-webhook-secret"
+}
+if [[ -z "$found" ]]; then
+  new_secret
   api POST /api/webhooks/create --data-urlencode "name=$WEBHOOK_NAME" --data-urlencode "url=$WEBHOOK_URL" \
     --data-urlencode "secret@$SECRETS/sonar-webhook-secret" >/dev/null || die "could not create the webhook"
-  echo "  created"
+  echo "  created; secret written to devtools/.secrets/sonar-webhook-secret -> Jenkins credential 'sonar-webhook-secret'"
+else
+  IFS='|' read -r key name url has_secret <<<"$found"
+  [[ "$has_secret" == "True" ]] || echo "  WARNING: the existing webhook has no secret; run with --rotate to add one"
+  if [[ "$ROTATE" == true ]]; then
+    new_secret
+    api POST /api/webhooks/update --data-urlencode "webhook=$key" --data-urlencode "name=$WEBHOOK_NAME" \
+      --data-urlencode "url=$WEBHOOK_URL" --data-urlencode "secret@$SECRETS/sonar-webhook-secret" >/dev/null \
+      || die "could not update the webhook"
+    echo "  rotated; new secret written to devtools/.secrets/sonar-webhook-secret -> update the Jenkins credential"
+  elif [[ "$name" == "$WEBHOOK_NAME" && "$url" == "$WEBHOOK_URL" ]]; then
+    echo "  exists and is correct: unchanged (secret kept; --rotate replaces it)"
+  else
+    echo "  exists as '$name' -> $url: name/URL to be repaired."
+    # SonarQube's update replaces all fields, the secret included: re-send the current one, typed in (never echoed)
+    read -r -s -p "  Current webhook secret (the value of the Jenkins credential sonar-webhook-secret): " CUR; echo
+    [[ -n "$CUR" ]] || die "empty secret: nothing changed (or use --rotate)"
+    printf '%s' "$CUR" > "$WORK/hook-secret"; unset CUR
+    api POST /api/webhooks/update --data-urlencode "webhook=$key" --data-urlencode "name=$WEBHOOK_NAME" \
+      --data-urlencode "url=$WEBHOOK_URL" --data-urlencode "secret@$WORK/hook-secret" >/dev/null \
+      || die "could not update the webhook"
+    rm -f "$WORK/hook-secret"
+    echo "  repaired (secret unchanged)"
+  fi
 fi
-echo "  secret written to devtools/.secrets/sonar-webhook-secret -> Jenkins credential 'sonar-webhook-secret' (Secret text)"
 
 echo
-echo "Done. Paste both files into Jenkins (scripts/ci-bootstrap.md), then:"
-echo "  shred -u devtools/.secrets/sonar-token devtools/.secrets/sonar-webhook-secret"
+if compgen -G "$SECRETS/*" >/dev/null; then
+  echo "Done. New secrets in devtools/.secrets/: put them into Jenkins (scripts/ci-bootstrap.md), then:"
+  echo "  shred -u devtools/.secrets/*"
+else
+  echo "Done. No secret changed; Jenkins needs no update."
+fi
