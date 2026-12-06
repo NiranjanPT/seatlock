@@ -10,11 +10,13 @@ import com.seatlock.catalog.api.dto.MovieSummaryResponse;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 /** Movie search, details and admin CRUD over real HTTP against PostgreSQL. */
 class MovieApiIT extends AbstractIntegrationTest {
@@ -205,6 +207,36 @@ class MovieApiIT extends AbstractIntegrationTest {
                     .jsonPath("$.errors.language").exists()
                     .jsonPath("$.errors.genres").exists()
                     .jsonPath("$.errors.durationMinutes").exists();
+        }
+
+        /** The server enforces the genre limits itself (10 genres, 30 characters each), whatever the UI allows. */
+        @Test
+        void oversizedGenresReturn400AndTheLimitsThemselvesAreAccepted() {
+            List<String> elevenGenres = IntStream.rangeClosed(1, 11).mapToObj(i -> "Genre" + i).toList();
+            postMovie(movieRequest("Too many " + unique(), "English", elevenGenres))
+                    .expectStatus().isBadRequest()
+                    .expectBody()
+                    .jsonPath("$.type").isEqualTo("urn:seatlock:problem:validation-failed")
+                    .jsonPath("$.errors.genres").exists();
+
+            postMovie(movieRequest("Too long " + unique(), "English", List.of("Drama", "x".repeat(31))))
+                    .expectStatus().isBadRequest()
+                    .expectBody()
+                    .jsonPath("$.type").isEqualTo("urn:seatlock:problem:validation-failed")
+                    .jsonPath("$.errors['genres[1]']").exists();
+
+            List<String> atTheLimit = IntStream.rangeClosed(1, 10)
+                    .mapToObj(i -> (char) ('a' + i) + "x".repeat(29)).toList();
+            postMovie(movieRequest("At the limit " + unique(), "English", atTheLimit))
+                    .expectStatus().isCreated();
+        }
+
+        private RestTestClient.ResponseSpec postMovie(MovieRequest request) {
+            return client.post().uri("/api/v1/movies")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(adminToken()))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(request)
+                    .exchange();
         }
 
         @Test
