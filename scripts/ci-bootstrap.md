@@ -41,7 +41,8 @@ It is idempotent: a re-run also rotates both passwords.
    It asks for the admin password (or an admin token `squ_...`). It creates:
    - the quality gate **SeatLock way** (the default gate);
    - the projects `seatlock-backend` and `seatlock-frontend`;
-   - the user `jenkins-ci` (Execute Analysis + Create Projects) with a global analysis token;
+   - the user `jenkins-ci` (Execute Analysis + Create Projects) with a user token `jenkins-ci-<timestamp>`
+     (older `jenkins-ci-*` tokens are revoked on a re-run);
    - the webhook `jenkins` → `http://jenkins:8080/sonarqube-webhook/`, with a secret.
 
    The token and the webhook secret are written to `devtools/.secrets/` (git-ignored, mode 600).

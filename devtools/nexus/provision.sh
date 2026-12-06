@@ -24,6 +24,9 @@ set -euo pipefail
 NEXUS_URL="${NEXUS_URL:-http://localhost:8091}"
 API="$NEXUS_URL/service/rest/v1"
 DOCKER_PORT=8092
+# The system Python (standard library only), never whatever python3 comes first on PATH (e.g. anaconda)
+PY=/usr/bin/python3
+[[ -x "$PY" ]] || { echo "$PY not found (this script needs the system python3)" >&2; exit 1; }
 
 # ---- secrets: kept in a private temp dir for this run only (curl reads them from files, never from argv)
 umask 077
@@ -63,7 +66,7 @@ api() {
   cat "$WORK/out"
 }
 exists() { api GET "$1" >/dev/null 2>&1; }
-json() { python3 -I -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])))' "$1"; }
+json() { "$PY" -I -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])))' "$1"; }
 
 echo "== Checking the admin login"
 api GET /status/check >/dev/null || { echo "admin login failed (wrong password?)" >&2; exit 1; }
@@ -71,7 +74,7 @@ echo "  ok"
 
 echo "== Realms"
 active="$(api GET /security/realms/active)"
-realms="$(python3 -I -c '
+realms="$("$PY" -I -c '
 import json,sys
 r=json.loads(sys.argv[1])
 for x in ["NexusAuthenticatingRealm","DockerToken"]:
@@ -118,7 +121,7 @@ upsert_repo docker hosted seatlock-docker "$(json '{
 upsert_role() {
   local id="$1" desc="$2"; shift 2
   local body
-  body="$(python3 -I -c '
+  body="$("$PY" -I -c '
 import json,sys
 print(json.dumps({"id":sys.argv[1],"name":sys.argv[1],"description":sys.argv[2],"privileges":sys.argv[3:],"roles":[]}))' \
     "$id" "$desc" "$@")"
@@ -145,8 +148,8 @@ upsert_role seatlock-puller "SeatLock deployments: pull Docker images only" \
 upsert_user() {
   local id="$1" first="$2" last="$3" role="$4" pw="$5" users body
   users="$(api GET "/security/users?userId=$id")"
-  if python3 -I -c 'import json,sys; sys.exit(0 if any(u["userId"]==sys.argv[2] for u in json.loads(sys.argv[1])) else 1)' "$users" "$id"; then
-    body="$(python3 -I -c '
+  if "$PY" -I -c 'import json,sys; sys.exit(0 if any(u["userId"]==sys.argv[2] for u in json.loads(sys.argv[1])) else 1)' "$users" "$id"; then
+    body="$("$PY" -I -c '
 import json,sys
 u=[x for x in json.loads(sys.argv[1]) if x["userId"]==sys.argv[2]][0]
 u["roles"]=[sys.argv[3]]; u["status"]="active"
@@ -159,7 +162,7 @@ print(json.dumps(u))' "$users" "$id" "$role")"
     rm -f "$WORK/pw"
     echo "  updated user $id (role $role, password set)"
   else
-    body="$(PW="$pw" python3 -I -c '
+    body="$(PW="$pw" "$PY" -I -c '
 import json,os,sys
 print(json.dumps({"userId":sys.argv[1],"firstName":sys.argv[2],"lastName":sys.argv[3],
   "emailAddress":sys.argv[1]+"@seatlock.invalid","password":os.environ["PW"],"status":"active","roles":[sys.argv[4]]}))' \
@@ -177,17 +180,17 @@ unset CI_PW PULL_PW
 upsert_task() {
   local name="$1" type="$2" cron="$3" props="$4" tasks id body
   tasks="$(api GET "/tasks?type=$type")"
-  id="$(python3 -I -c '
+  id="$("$PY" -I -c '
 import json,sys
 items=json.loads(sys.argv[1]).get("items",[])
 print(next((t["id"] for t in items if t["name"]==sys.argv[2]),""))' "$tasks" "$name")"
-  body="$(python3 -I -c '
+  body="$("$PY" -I -c '
 import json,sys
 print(json.dumps({"type":sys.argv[2],"name":sys.argv[1],"enabled":True,"notificationCondition":"FAILURE",
   "frequency":{"schedule":"cron","cronExpression":sys.argv[3]},"properties":json.loads(sys.argv[4])}))' \
     "$name" "$type" "$cron" "$props")"
   if [[ -n "$id" ]]; then
-    api PUT "/tasks/$id" "$(python3 -I -c 'import json,sys; b=json.loads(sys.argv[1]); b.pop("type"); print(json.dumps(b))' "$body")" \
+    api PUT "/tasks/$id" "$("$PY" -I -c 'import json,sys; b=json.loads(sys.argv[1]); b.pop("type"); print(json.dumps(b))' "$body")" \
       >/dev/null && echo "  updated task '$name'"
   else
     api POST /tasks "$body" >/dev/null && echo "  created task '$name'"
