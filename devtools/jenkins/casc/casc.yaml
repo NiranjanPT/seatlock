@@ -1,0 +1,161 @@
+# Jenkins Configuration as Code (JCasC) for SeatLock CI. Applied on every start of the controller
+# (CASC_JENKINS_CONFIG=/casc, mounted read-only from devtools/jenkins/casc/).
+#
+# What is managed here, and what deliberately is not:
+# - Managed: executors, the URL, the shared library, the SonarQube server, Slack, the Maven settings.xml (as a managed
+#   config file) and the two jobs (Job DSL).
+# - NOT managed: the security realm and the authorization strategy. They stay as configured in the jenkins_home volume
+#   (the existing admin user), so a mistake in this file can never lock anyone out.
+# - NOT managed: credentials. They are created by hand in the Jenkins UI (scripts/ci-bootstrap.md lists the exact IDs);
+#   this file only refers to them by ID. No secret is ever in git.
+
+jenkins:
+  # One build at a time: a full pipeline (Testcontainers ITs, SonarQube, Dependency-Check, six image builds) peaks at
+  # ~3.5 GB on top of the dev tools on a 16 GB laptop. Parallel stages of one build need no extra executor: they are
+  # threads of the same build on this node, and the steps run in agent containers via docker.image().inside.
+  numExecutors: 1
+  mode: NORMAL
+  systemMessage: >-
+    SeatLock CI. Configuration as code: devtools/jenkins/casc/casc.yaml in github.com/NiranjanPT/seatlock.
+    Changes made in this UI to managed settings are overwritten on the next restart.
+
+unclassified:
+  location:
+    url: "http://localhost:8090/"
+
+  # The shared library (github.com/NiranjanPT/seatlock-jenkins-lib). Jenkinsfiles load it explicitly with
+  # @Library('seatlock-lib@<tag>'): not implicit, so a job always states which library version it runs.
+  globalLibraries:
+    libraries:
+      - name: "seatlock-lib"
+        defaultVersion: "main"
+        implicit: false
+        allowVersionOverride: true
+        includeInChangesets: true
+        retriever:
+          modernSCM:
+            scm:
+              git:
+                remote: "https://github.com/NiranjanPT/seatlock-jenkins-lib.git"
+                credentialsId: "github-creds"
+
+  # SonarQube server, reached by its compose service name on the seatlock-devtools network. The webhook secret lets
+  # Jenkins verify that a quality-gate callback really comes from this SonarQube (waitForQualityGate).
+  sonarGlobalConfiguration:
+    buildWrapperEnabled: true
+    installations:
+      - name: "sonar"
+        serverUrl: "http://sonarqube:9000"
+        credentialsId: "sonar-token"
+        webhookSecretId: "sonar-webhook-secret"
+
+  slackNotifier:
+    teamDomain: "niranjan-devops"
+    tokenCredentialId: "slack-token"
+    botUser: true
+    room: "#seatlock-ci"
+
+  timestamper:
+    allPipelines: true
+
+  # Maven settings for CI, as a managed config file (used with configFileProvider in the shared library):
+  # - every download goes through Nexus' maven-public group (proxy of Maven Central + our hosted repositories);
+  # - the server entries carry no password: config-file-provider injects the username/password of the Jenkins
+  #   credential `nexus-deploy` into a temporary copy of this file for the duration of the step only.
+  globalConfigFiles:
+    configs:
+      - mavenSettings:
+          id: "seatlock-maven-settings"
+          name: "SeatLock Maven settings (Nexus)"
+          comment: "Nexus mirror + deploy servers; credentials injected from nexus-deploy"
+          isReplaceAll: true
+          serverCredentialMappings:
+            - serverId: "nexus"
+              credentialsId: "nexus-deploy"
+          content: |
+            <?xml version="1.0" encoding="UTF-8"?>
+            <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+                      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                      xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+              <servers>
+                <!-- One id for the mirror and both deploy repositories: the same deploy user reads and writes -->
+                <server>
+                  <id>nexus</id>
+                </server>
+              </servers>
+              <mirrors>
+                <mirror>
+                  <id>nexus</id>
+                  <name>Nexus maven-public (Maven Central proxy + hosted)</name>
+                  <url>http://nexus:8081/repository/maven-public/</url>
+                  <mirrorOf>*</mirrorOf>
+                </mirror>
+              </mirrors>
+            </settings>
+
+# The jobs, as Job DSL. Re-applied on every start; an existing job of the same name is updated in place.
+jobs:
+  - script: |
+      multibranchPipelineJob('seatlock') {
+        displayName('seatlock')
+        description('SeatLock monorepo: Jenkinsfile + the seatlock-lib shared library. ' +
+                    'GitHub cannot reach this laptop, so the branches are scanned every 2 minutes (no webhook).')
+        branchSources {
+          branchSource {
+            source {
+              git {
+                id('seatlock-github')
+                remote('https://github.com/NiranjanPT/seatlock.git')
+                credentialsId('github-creds')
+                traits {
+                  gitBranchDiscovery()
+                  // Tags are discovered but, as usual for multibranch, built only when started by hand (releases)
+                  gitTagDiscovery()
+                }
+              }
+            }
+          }
+        }
+        factory {
+          workflowBranchProjectFactory {
+            scriptPath('Jenkinsfile')
+          }
+        }
+        triggers {
+          periodicFolderTrigger {
+            interval('2m')
+          }
+        }
+        orphanedItemStrategy {
+          discardOldItems {
+            daysToKeep(7)
+          }
+        }
+      }
+
+      pipelineJob('seatlock-jenkins-lib') {
+        description('Unit tests of the seatlock-lib shared library (JenkinsPipelineUnit). Polls main every 5 minutes.')
+        properties {
+          disableConcurrentBuilds()
+        }
+        triggers {
+          pollSCM {
+            scmpoll_spec('H/5 * * * *')
+          }
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/NiranjanPT/seatlock-jenkins-lib.git')
+                  credentials('github-creds')
+                }
+                branch('*/main')
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+      }

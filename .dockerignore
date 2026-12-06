@@ -13,11 +13,14 @@
 **/node_modules/
 .run/
 
-# Not needed by the backend build
+# Not needed by the backend build (devtools/ also holds a git-ignored .env with the Sonar DB password)
 frontend/
 docs/
 infra/
 scripts/
+devtools/
+ci/
+Jenkinsfile
 **/*.md
 Makefile
 docker-compose*.yml

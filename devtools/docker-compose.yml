@@ -1,0 +1,147 @@
+# SeatLock dev tools: Jenkins, SonarQube (+ its PostgreSQL) and Nexus. The CI side of the project, separate from the
+# app's infra (../docker-compose.yml): a different compose project and network, started on its own.
+#
+#   make devtools-up       # build the Jenkins image if needed, start everything, wait until healthy
+#   make devtools-down     # stop and remove the containers; every volume is kept (never `down -v`)
+#   make devtools-status   # containers with their health
+#
+# Credentials never live here: the passwords come from devtools/.env (git-ignored, copy .env.example), the CI tokens
+# live in Jenkins (scripts/ci-bootstrap.md).
+#
+# Volumes: Jenkins and Nexus reuse the volumes of the earlier setup in ~/devops-tools (external: true), so their jobs,
+# credentials and repositories are kept, and this file can never delete them. SonarQube starts fresh on PostgreSQL
+# (the old embedded-H2 volumes stay untouched as a backup; H2 cannot be migrated).
+#
+# Every port is on 127.0.0.1 only: Docker's port rules bypass a host firewall, and none of these belongs on the LAN.
+# Memory: limits sum to ~6.75 GB; measured use is in docs/progress/P13.md.
+name: seatlock-devtools
+
+services:
+
+  # ---------------------------------------------------------------- Jenkins controller (builds run in agent containers)
+  jenkins:
+    build: ./jenkins
+    image: seatlock/jenkins:2.580.3
+    ports:
+      - "127.0.0.1:8090:8080"   # UI. 50000 (inbound agents) is not published: there are none.
+    group_add:
+      # The docker group of the host, so the jenkins user can use the mounted socket
+      - "${DOCKER_GID:?set it in devtools/.env (getent group docker | cut -d: -f3)}"
+    environment:
+      TZ: Asia/Kolkata
+      JAVA_OPTS: >-
+        -XX:MaxRAMPercentage=50
+        -Duser.timezone=Asia/Kolkata
+        -Djenkins.install.runSetupWizard=false
+      CASC_JENKINS_CONFIG: /casc
+      # plugins.txt (in the image) wins over plugin versions left in the volume
+      PLUGINS_FORCE_UPGRADE: "true"
+      # The docker group id, for the agent containers (--group-add) started by the shared library
+      DOCKER_GID: "${DOCKER_GID}"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - ./jenkins/casc:/casc:ro
+      # LOCAL LAPTOP ONLY: whoever can run a pipeline can control the host's Docker daemon (= root on the host). A real
+      # setup uses ephemeral rootless or remote agents (Kubernetes agents, rootless BuildKit). See docs/interview-notes.md.
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost:8080/login"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- Nexus: Maven repositories + Docker registry
+  nexus:
+    image: sonatype/nexus3:3.99.0
+    ports:
+      - "127.0.0.1:8091:8081"   # UI + Maven repositories
+      - "127.0.0.1:8092:8092"   # Docker hosted repository `seatlock-docker` (HTTP connector)
+    environment:
+      INSTALL4J_ADD_VM_PARAMS: >-
+        -Xms512m -Xmx1g -XX:MaxDirectMemorySize=512m
+        -Djava.util.prefs.userRoot=/nexus-data/javaprefs
+    volumes:
+      - nexus_data:/nexus-data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost:8081/service/rest/v1/status"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    mem_limit: 2g
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- SonarQube Community + PostgreSQL
+  sonar-db:
+    # Same PostgreSQL image as the app's infra
+    image: postgres:18.7-alpine3.24
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: ${SONAR_DB_PASSWORD:?set it in devtools/.env (copy .env.example)}
+      POSTGRES_DB: sonar
+    volumes:
+      - sonar_db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sonar -d sonar"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    mem_limit: 256m
+    restart: unless-stopped
+
+  sonarqube:
+    image: sonarqube:26.12.0.136340-community
+    depends_on:
+      sonar-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9000:9000"
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonar-db:5432/sonar
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: ${SONAR_DB_PASSWORD}
+      # Three JVMs (web, compute engine, embedded Elasticsearch), each capped; ES wants Xms = Xmx
+      SONAR_WEB_JAVAOPTS: -Xms128m -Xmx512m
+      SONAR_CE_JAVAOPTS: -Xms128m -Xmx512m
+      SONAR_SEARCH_JAVAOPTS: -Xms512m -Xmx512m
+    volumes:
+      - sonar_data:/opt/sonarqube/data
+      - sonar_extensions:/opt/sonarqube/extensions
+      - sonar_logs:/opt/sonarqube/logs
+    # Elasticsearch's bootstrap checks (vm.max_map_count >= 524288 on the host is already set)
+    ulimits:
+      nofile:
+        soft: 131072
+        hard: 131072
+      nproc: 8192
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/api/system/status | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+    mem_limit: 3g
+    restart: unless-stopped
+
+networks:
+  # A fixed name: the pipeline's agent containers join it (--network seatlock-devtools) to reach nexus:8081
+  default:
+    name: seatlock-devtools
+
+volumes:
+  # From the earlier ~/devops-tools setup: reused as is, never created or removed by this file
+  jenkins_home:
+    external: true
+    name: devops-tools_jenkins_home
+  nexus_data:
+    external: true
+    name: devops-tools_nexus_data
+  # New (SonarQube on PostgreSQL)
+  sonar_db: {}
+  sonar_data: {}
+  sonar_extensions: {}
+  sonar_logs: {}
