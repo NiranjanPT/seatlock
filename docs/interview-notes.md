@@ -2327,3 +2327,32 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
   ingress.
 - **P18:** the committed Playwright suite fails on any `securitypolicyviolation`, with the expected console noise
   (401 silent refresh, 404 missing layout) allow-listed explicitly.
+
+## P13 – CI: Jenkins, SonarQube, Nexus, Dependency-Check, Trivy
+
+> The full P13 section (pipeline design, caches, gates, proofs) is written when P13 is done. These two findings came
+> from the first quality-gate run and are worth telling on their own. Details: `docs/progress/P13.md`.
+
+### Likely questions (short model answers)
+1. **"Sonar said 'remove final from this JPA entity method'. Isn't `final` safer?"** Not on an entity. A LAZY
+   association makes Hibernate return a proxy: a generated subclass that loads the row on first use and forwards each
+   call by overriding the method. A `final` method can't be overridden, so the call ran on the proxy's own empty
+   fields, the real entity was never changed, and the update vanished without an error. And once a proxy exists,
+   `find()` returns that same proxy, so "I loaded it by id" doesn't protect you. I wrote an IT that reaches
+   `Theatre`, `Movie` and `Show` through a proxy; it failed on the old code (old values read back) and passes now.
+   The `final` was there so the constructor wouldn't call an overridable method; the constructor now calls a private
+   `apply(...)` instead, so both rules hold.
+   - *Follow-up: "Why didn't any test catch it?"* Every test loaded the entity by id before any proxy for it existed,
+     which is also what the services do today. The bug needed one more lazy read earlier in the same transaction.
+2. **"You disabled CSRF protection in Spring Security. Why is that OK?"** CSRF works by making the victim's browser
+   send a credential it attaches by itself, a cookie, on a request another site started. My APIs are stateless:
+   `SessionCreationPolicy.STATELESS`, and the only credential is the `Authorization: Bearer` header, which a browser
+   never adds on its own. A test per service proves it: an authenticated request gets no `Set-Cookie` (no
+   JSESSIONID), and a request with only a session cookie is 401. I also checked that the test fails if someone
+   switches the policy to `IF_REQUIRED` or `ALWAYS`. The one real cookie, the refresh token, is `SameSite=Strict` and
+   is only read together with a custom header (`X-Auth-Client: web`), which a cross-site form can't send and a
+   cross-site fetch can't send without passing CORS. So the Sonar finding is a reviewed "safe", suppressed per method
+   with that reason in code, not turned off globally.
+   - *Follow-up: "Why suppress in code instead of marking it in the Sonar UI?"* Community Edition has no branch
+     analysis, so each branch gets its own Sonar project; a UI resolution would exist only on main, and every branch
+     would fail the gate again. A suppression in code travels with the code and goes through review.
