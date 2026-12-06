@@ -22,6 +22,10 @@ import org.springframework.web.servlet.HandlerExceptionResolver;
 public class SecurityConfig {
 
     @Bean
+    // java:S4502 (CSRF disabled) reviewed, safe: the API is stateless (STATELESS below, no session cookie, proven by
+    // StatelessSecurityIT) and authenticates only by the Authorization header; no cookie is ever a credential, so a
+    // forged cross-site request has nothing to ride on. See docs/progress/P13.md.
+    @SuppressWarnings("java:S4502")
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             JwtService jwtService,
