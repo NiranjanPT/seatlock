@@ -5,7 +5,17 @@ COMPOSE := docker compose
 MVNW    := ./mvnw -B
 FE      := cd frontend &&
 
-.PHONY: help infra-up infra-down infra-ps build test run stop status smoke fe-install fe-dev fe-lint fe-test fe-build
+# The app containers run in the same compose project as the infra ("seatlock"), from both files together
+COMPOSE_APP  := $(COMPOSE) -f docker-compose.yml -f docker-compose.app.yml
+APP_SERVICES := gateway auth-service catalog-service booking-service notification-service web
+APP_IMAGES   := gateway auth-service catalog-service booking-service notification-service frontend
+# Image tag and OCI labels: the commit, marked -dirty when the working tree has uncommitted changes (such an image is
+# not exactly that commit). VERSION is the Maven project version.
+GIT_SHA ?= $(shell git rev-parse --short HEAD)$(shell git diff --quiet HEAD -- || echo -dirty)
+VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<version>\(.*\)</version>.*:\1:p;}' pom.xml)
+
+.PHONY: help infra-up infra-down infra-ps build test run stop status smoke fe-install fe-dev fe-lint fe-test fe-build \
+        images app-guard app-up app-down app-logs app-ps
 
 help: ## List the available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -39,10 +49,10 @@ run: ## Start all five services from their JARs (after `make build`); logs in .r
 stop: ## Stop the services started by `make run` (SIGTERM: graceful shutdown)
 	scripts/run-local.sh stop
 
-status: ## Show which services run and whether they are ready
-	scripts/run-local.sh status
+status: ## Infra containers, app containers (with health) and local JVMs
+	@scripts/status.sh
 
-smoke: ## End-to-end smoke test through the gateway (admin credentials from .env; BASE_URL to target another env)
+smoke: ## End-to-end smoke test (admin from .env); default the gateway :8080, containers: BASE_URL=http://localhost:8088
 	@set -a; . ./.env; set +a; scripts/smoke.sh
 
 # ---- Frontend (React + Vite in frontend/; Node 24, see frontend/.nvmrc)
@@ -61,3 +71,29 @@ fe-test: ## Vitest + React Testing Library + MSW, with coverage (frontend/covera
 
 fe-build: ## Type-check and build the production bundle into frontend/dist
 	$(FE) npm run build
+
+# ---- Containers (docker-compose.app.yml: the five services + nginx, against the infra above)
+
+images: .env ## Build all six images: seatlock/<name>:local and :<git-sha> (no tests: `make test` / CI run them)
+	GIT_SHA=$(GIT_SHA) VERSION=$(VERSION) $(COMPOSE_APP) build $(APP_SERVICES)
+	@for image in $(APP_IMAGES); do docker tag seatlock/$$image:local seatlock/$$image:$(GIT_SHA); done
+	@docker images --filter 'reference=seatlock/*' --format 'table {{.Repository}}\t{{.Tag}}\t{{.Size}}' \
+		| grep -v minio | grep -E 'REPOSITORY|local|$(GIT_SHA)'
+
+app-guard:
+	@if scripts/run-local.sh running; then \
+		echo "Local services from 'make run' are running (see 'make status'). Stop them first ('make stop'):" \
+		     "both copies would share the databases and Kafka consumer groups." >&2; exit 1; fi
+
+app-up: app-guard infra-up images ## Full stack in Docker: infra + images + app containers, waits until all are healthy
+	$(COMPOSE_APP) up -d --wait --no-build $(APP_SERVICES)
+	@echo "SeatLock is up: http://$$($(COMPOSE_APP) port web 8080)  (make status, make app-logs, make app-down)"
+
+app-down: ## Stop and remove the app containers only (the infra keeps running; no volume is ever removed)
+	$(COMPOSE_APP) rm --stop --force $(APP_SERVICES)
+
+app-logs: ## Follow the app containers' logs (one service: make app-logs S=booking-service)
+	$(COMPOSE_APP) logs -f --tail=100 $(if $(S),$(S),$(APP_SERVICES))
+
+app-ps: ## Show the app containers and their health
+	$(COMPOSE_APP) ps -a $(APP_SERVICES)

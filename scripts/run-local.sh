@@ -5,6 +5,7 @@
 #   scripts/run-local.sh start       # (make run)    start all five, wait until each is ready
 #   scripts/run-local.sh status      # (make status) pid + readiness of each
 #   scripts/run-local.sh stop        # (make stop)   SIGTERM, i.e. graceful shutdown, like Kubernetes does
+#   scripts/run-local.sh running     # exit 0 if any of them runs (`make app-up` refuses then), 1 if none
 #
 # - Secrets come from .env (exported for the services); any other variable you set is passed through too, e.g.
 #   LOG_FORMAT=json scripts/run-local.sh start
@@ -87,9 +88,19 @@ status() {
   done
 }
 
+# Exit 0 if at least one local service runs, else 1. The containers (docker-compose.app.yml) use the same databases,
+# Redis and Kafka consumer groups, so both copies must never run at once.
+running() {
+  for svc in "${SERVICES[@]}"; do
+    if alive "$svc"; then return 0; fi
+  done
+  return 1
+}
+
 case "${1:-}" in
   start) start ;;
   stop) stop ;;
   status) status ;;
-  *) echo "usage: $0 start|stop|status" >&2; exit 2 ;;
+  running) running ;;
+  *) echo "usage: $0 start|stop|status|running" >&2; exit 2 ;;
 esac
