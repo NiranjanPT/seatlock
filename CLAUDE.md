@@ -103,6 +103,16 @@ container memory modest.
     `:<version>`); ECR follows in P16. Trivy fails the build only on CRITICAL with a fix available (HIGH/unfixed are
     reported), Dependency-Check at CVSS >= 9; ignores/suppressions only with a written reason. Two SonarQube projects
     (`seatlock-backend`, `seatlock-frontend`) on the gate "SeatLock way". Approved 6 Dec 2026 (P13).
+13. **Kubernetes = GitOps.** The chart `charts/seatlock` lives in `seatlock-gitops`; ArgoCD (app-of-apps
+    `seatlock-root` → `seatlock-dev`, auto-sync, prune, self-heal) deploys it; nobody runs `kubectl apply`/`helm install`
+    for the app. CI's "Deploy dev (gitops)" commits the image tag (a sha, never `main-latest`) to `values-dev.yaml`;
+    rollback = `git revert`. The prod approval (`input`, 15 min, `agent none`) records the decision and deploys nothing
+    until P16. Secrets never in git: the chart names existing Secrets (`make k8s-secrets`/`k8s-tls`; External Secrets in
+    P17). Dev images from Nexus as `nexus:8092` (Nexus joins the minikube network; `--insecure-registry` for that name
+    only); TLS by mkcert on `seatlock.local` (+ `s3.`, `argocd.`, `mail.`); ingress-nginx addon on minikube despite its
+    March 2026 retirement (local only; Traefik on k3s in P16). NetworkPolicies in the chart, off on minikube (kindnet
+    does not enforce them), on for k3s. Renovate opens PRs; `renovate/*` branches are built in Jenkins by hand only.
+    Approved 6 Dec 2026 (P14).
 
 ## Conventions
 - Package root `com.seatlock.<service>`; layers: `api` (controllers, DTOs) / `domain` / `service` / `repository` / `config`.
@@ -120,9 +130,11 @@ container memory modest.
 - Dev tools as code in `devtools/` (compose project `seatlock-devtools`, network `seatlock-devtools`; `make devtools-up`;
   one-time secrets: `scripts/ci-bootstrap.md`). Jenkins and Nexus reuse the volumes of the old `~/devops-tools` setup.
 - Jenkins `seatlock/jenkins:2.580.3` (127.0.0.1:8090, plugins pinned in `devtools/jenkins/plugins.txt`, JCasC in
-  `devtools/jenkins/casc/casc.yaml`, 1 executor) → multibranch job `seatlock` (scan every 2 min, no webhook), Shared
-  Library `seatlock-lib` = repo `seatlock-jenkins-lib` (the Jenkinsfile pins a tag, currently `v1.0.0`; upgrade = tag the
-  library, bump the pin), job `seatlock-jenkins-lib` tests it.
+  `devtools/jenkins/casc/casc.yaml`, 1 executor) → multibranch jobs `seatlock` and `seatlock-gitops` (scan every 2 min,
+  no webhook; `renovate/*` branches discovered but built by hand only: plugin basic-branch-build-strategies), Shared
+  Library `seatlock-lib` = repo `seatlock-jenkins-lib` (the Jenkinsfile pins a tag, currently `v1.1.0`; upgrade = tag the
+  library, bump the pin), job `seatlock-jenkins-lib` tests it (main only). A job created by JCasC at startup may need
+  one Jenkins restart before its periodic scan runs (P14 F20).
 - Build agents (containers on the controller, docker.sock): `maven:3.9.16-eclipse-temurin-25`,
   `node:24.23.0-alpine3.25`, `sonarsource/sonar-scanner-cli:12.5.0.4351_8.5.0`, Trivy `aquasec/trivy:0.76.2` by digest.
   Jenkins container has Docker CLI + AWS CLI.
@@ -134,20 +146,29 @@ container memory modest.
 - Frontend image base: official `nginx:<stable>-alpine` pinned by tag **and** digest, made unprivileged in
   `frontend/Dockerfile` (uid 101, port 8080). Skipping tests needs `-DskipTests -DskipITs` (Failsafe 3.6.x ignores
   `-DskipTests`).
-- Jenkins credential IDs: `github-creds`, `nexus-deploy` (Nexus user `seatlock-ci`), `sonar-token` (user
+- Jenkins credential IDs: `github-creds` (read), `github-gitops-push` (fine-grained, seatlock-gitops only, Contents
+  read+write: gitopsBump), `nexus-deploy` (Nexus user `seatlock-ci`), `sonar-token` (user
   `jenkins-ci`), `sonar-webhook-secret`, `nvd-api-key`, `slack-token` (channel `#seatlock-ci`); for P16:
   `aws-access-key-id`, `aws-secret-access-key`; unused: `nexus-creds` (Nexus admin), `dockerhub-creds`.
 - AWS region **ap-southeast-2**, account 969788248493.
   ECR: `969788248493.dkr.ecr.ap-southeast-2.amazonaws.com/seatlock/{gateway,auth-service,catalog-service,booking-service,notification-service,frontend}`.
   Terraform state bucket `seatlock-tfstate-969788248493`; EC2 key pair `seatlock-key`.
-- Pipeline stages (P13): checkout & version → [backend unit tests ∥ frontend] → backend ITs → [SonarQube backend +
-  gate, frontend + gate ∥ OWASP Dependency-Check] → publish Maven to Nexus (main/tags) → Docker build → Trivy (fail on
-  fixable CRITICAL) → push to Nexus (main/tags) → reports, summary, Slack. Still to come: P14: update the image tag
-  in `seatlock-gitops` (main only) + a manual prod approval (`input` inside `timeout`), user `seatlock-pull` as the
-  chart's `imagePullSecret`, make `localhost:8092` reachable from minikube (+ `--insecure-registry`), a regular
-  base-image bump check (Renovate/Dependabot-style); P16: push the same tags to ECR.
-- Kubernetes: local **minikube** (ingress + metrics-server, ArgoCD in `argocd`, kube-prometheus-stack
-  release `monitoring` in `monitoring`); AWS: k3s on EC2 (default) and optional EKS, both via Terraform.
+- Pipeline (P13 + P14), top level `agent none`: stage **CI** (`agent any`): checkout & version → [backend unit tests ∥
+  frontend] → backend ITs → [SonarQube backend + gate, frontend + gate ∥ OWASP Dependency-Check] → publish Maven
+  (main/tags) → Docker build → Trivy (fail on fixable CRITICAL) → push to Nexus (main/tags) → **Deploy dev (gitops)**
+  (main: yq `mikefarah/yq:4.54.3` by digest sets `.global.image.tag` in `charts/seatlock/values-dev.yaml`, commit
+  `chore(dev): seatlock <sha>`, push, 3 attempts) → post: reports, summary, Slack (with the gitops commit). Then stage
+  **Prod approval** (main, `agent none`, 15 min, approver `niranjan03`; approved/rejected/timed out are recorded, the
+  build stays green). P16: push the same tags to ECR; "approved" bumps `values-aws.yaml`.
+- Kubernetes (P14): local **minikube** v1.39.0, K8s v1.37.0, containerd, 4 CPU / 6 GB, addons ingress (ingress-nginx
+  v1.15.1, HSTS off in the addon) + metrics-server; node IP 192.168.49.2 in /etc/hosts for `seatlock.local`,
+  `s3.`, `argocd.`, `mail.`. `make k8s-up | k8s-secrets | k8s-tls | k8s-push-minio | argocd-up | k8s-status | k8s-down`.
+  ArgoCD chart 10.20.4 (v3.6.4, pinned in `seatlock-gitops/bootstrap/argocd/versions.env`) in `argocd`, with an HPA
+  health override (no metrics yet = Progressing). Namespace `seatlock-dev`; Secrets `seatlock-{jwt,db,s3,admin,
+  registry,tls}`. Infra in the chart (`infra.enabled`): PostgreSQL, Redis, Kafka (topics by the services), MinIO
+  (`nexus:8092/seatlock/minio:2025-10-15`, bucket by a PostSync hook), Mailpit. kube-prometheus-stack (release
+  `monitoring`) comes in P15; the chart's ServiceMonitor is off until then. AWS: k3s on EC2 (default) and optional EKS,
+  both via Terraform.
 
 ## How to work in this repo
 - Before large changes, outline a short plan, then implement.

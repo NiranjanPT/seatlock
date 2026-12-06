@@ -2478,3 +2478,168 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
   `timeout`); the `seatlock-pull` user as `imagePullSecret`; make `localhost:8092` reachable from minikube; a regular
   base-image bump check (Renovate/Dependabot-style).
 - **P16:** push the same tags to ECR (a second `dockerPush` call with another registry).
+
+## P14 – Kubernetes: Helm, ArgoCD, GitOps
+
+### Why, for interviews
+
+**GitOps in one sentence: git is the only way to change what runs**
+- Two repositories: the app (code, Jenkinsfile) and `seatlock-gitops` (a Helm chart + per-environment values +
+  ArgoCD manifests). ArgoCD watches `seatlock-gitops` and makes the cluster match it (auto-sync, **prune**: removed
+  from git = removed from the cluster, **self-heal**: changed by hand = changed back).
+- **The deploy is a commit.** A green `main` build pushes its images to Nexus, then its "Deploy dev (gitops)" stage
+  clones `seatlock-gitops`, sets `global.image.tag` to the commit sha with yq and pushes `chore(dev): seatlock <sha>`.
+  ArgoCD notices within its 3-minute poll and rolls the pods. **Rollback = `git revert`** of that commit: proven,
+  all six pods back on the old sha in 30 s once ArgoCD saw the revert (Kubernetes even reused the old ReplicaSets).
+- Why a sha, never `main-latest`: a moving tag makes git lie (same text, different image) and makes `IfNotPresent`
+  serve stale images; a sha names exactly one image, so the git history *is* the deploy history.
+- **App of apps:** I apply one Application by hand (`seatlock-root`); it syncs every Application in `argocd/apps/`.
+  Adding monitoring in P15 is a file in git, not a `kubectl apply`.
+- **The CI credential is least-privilege:** a fine-grained token for `seatlock-gitops` only, handed to git through a
+  `GIT_ASKPASS` script that reads it from the environment (never in a URL, `.git/config` or the log). The token that
+  can change what runs cannot touch the app repos, and the checkout token every build uses cannot deploy.
+- The bump retries a push rejected because main moved on (fetch, reset, re-apply; 3 attempts); any other push error
+  fails at once. It refuses to *create* the key (a typo would write a key the chart ignores). yq dropped the blank
+  lines of the file in the first bump: the file now lives in yq's layout, so every bump is a 1-line diff.
+
+**The prod approval that doesn't block the build server**
+- An `input` step waits for a human. With `agent any` at the top of the Jenkinsfile it would hold the only executor
+  for up to 15 minutes. So: top-level `agent none`; stage **CI** (`agent any`) holds the executor and its `post`
+  block reports to Slack at once; stage **Prod approval** has `agent none`, so the build log shows the node released
+  before `input` starts.
+- `input` inside `timeout(15 min)`, only the admin may answer. **Approved, rejected or no answer: all recorded**
+  (build description, env var, Slack) **and the build stays green**: dev was deployed; prod was simply not approved.
+  Only aborting the whole build ends ABORTED. Until P16 there is no prod, so the step deploys nothing and says so.
+- Proven in three builds: #10 approved, #11 rejected, #12 nobody answered, timed out after 15 min, and while it
+  waited, the `seatlock-gitops` job **built on the single executor**: the waiting approval held none.
+
+**The chart, designed for interviews and for P16**
+- One value per fact: `publicUrl` drives the ingress host, the CSP's `wss://` and the refresh cookie's `Secure`;
+  `s3.publicEndpoint` drives presigning, the CSP and the S3 ingress; `allowedOrigins` drives gateway CORS, the
+  WebSocket origin check and MinIO's CORS. A host typo can't make them disagree.
+- Infra behind `infra.enabled` (+ one switch each) and endpoints in values: on AWS a managed service replaces a
+  component without touching templates. Infra is sync wave −1, apps wave 0, so Kafka is healthy before booking and
+  notification create their topics (no topic Job: the services already declare them, `.DLT` included).
+- The MinIO bucket is created by a PostSync hook that signs its S3 calls with `curl --aws-sigv4` (25 MB) instead of
+  the AWS CLI image (673 MB): disk was the tightest resource.
+- `helm lint --strict` + `helm template | kubeconform -strict` for five values combinations + the ArgoCD manifests,
+  against Kubernetes 1.37 schemas and the CRD catalog pinned to a commit: 242 resources, in Jenkins for every branch.
+
+**securityContext: what each line buys**
+- `runAsNonRoot` + numeric uid (10001 / 101): the kubelet can verify it before starting the container.
+- `readOnlyRootFilesystem`: a compromised process can't drop tools or rewrite the app; the places that must be
+  written are emptyDirs (Java `/tmp` in memory: Tomcat, JVM perf data, Netty's native library; nginx's rendered
+  config, temp and cache dirs).
+- `capabilities.drop: [ALL]` + `allowPrivilegeEscalation: false` + seccomp `RuntimeDefault`: no capabilities even
+  for setuid binaries, a syscall filter. Checked in the pod: CapEff 0, NoNewPrivs 1, Seccomp 2, `touch /x` fails.
+- `automountServiceAccountToken: false`: none of the apps calls the Kubernetes API, so a stolen pod has no API
+  credentials. `enableServiceLinks: false`: no `<SVC>_PORT` variables (Kafka's image turns every `KAFKA_*` variable
+  into config: `KAFKA_PORT=tcp://…` would break it).
+- The one exception, documented: Kafka's start script writes its config into `/opt/kafka/config` next to files it
+  reads, so its root filesystem stays writable (still non-root, no capabilities).
+
+**NetworkPolicies: default deny, then the real flows**
+- One policy denies all ingress *and* egress for every pod of the release; one allows DNS; then each real flow
+  (client → server:port) is written once in a list and rendered twice: as egress on the client and ingress on the
+  server, because with default deny both directions need a rule. Optional entries for Prometheus (P15), a load-test
+  namespace and catalog → S3:443 on AWS.
+- Off on minikube: its CNI (kindnet) doesn't enforce NetworkPolicy, so turning them on would only *look* secure.
+  On in `values-aws.yaml`: k3s enforces them; the live proof (a denied curl) is a P16 item.
+
+**Secrets: honest about what they are**
+- The chart never contains a secret; it names Secrets that a script creates from `.env` (values through stdin, never
+  on a command line). A Kubernetes Secret is base64, not encryption, and minikube doesn't encrypt etcd: fine for
+  throwaway local values only. P16: encryption at rest on k3s; P17: External Secrets from AWS Secrets Manager, with
+  the same Secret names so the chart doesn't change.
+
+**HTTPS on a laptop: TLS, SigV4 and the cookie**
+- mkcert creates a local CA, trusted by the system and Chrome (`mkcert -install`), and one certificate for
+  `seatlock.local`, `s3.`, `argocd.`, `mail.`; TLS ends at the ingress. Trade-off: that CA key could sign any name for
+  this laptop's browsers, so it never leaves the machine.
+- **SigV4 signs the Host header.** catalog talks to MinIO at `http://minio:9000` but presigns upload URLs for
+  `https://s3.seatlock.local`, the host the browser uses; the ingress passes Host unchanged, so MinIO verifies the
+  signature. Signed for the internal name, the browser couldn't even resolve it; sent to the public name, the
+  signature wouldn't match.
+- With https the refresh cookie gets `Secure` (derived from `publicUrl`), keeping `HttpOnly`, `SameSite=Strict`,
+  `Path=/api/v1/auth`. The CSP allows exactly `wss://seatlock.local` and `https://s3.seatlock.local`. Measured: 0 CSP
+  violations in the full journey.
+- `TRUSTED_PROXIES=1` now means "the ingress": a client that sends 14 different fake `X-Forwarded-For` headers still
+  lands in one rate-limit bucket (10 × 401, then 429).
+
+**HPA + two replicas, and the proof**
+- booking scales 1–2 on CPU (requests set, so "70 %" means 70 % of 250m); the Deployment has no `replicas` field, or
+  ArgoCD and the HPA would fight. A PDB with `maxUnavailable: 1` (not `minAvailable: 1`, which blocks every drain
+  with one replica).
+- Two replicas are safe by design: the hold sweeper relies on `@Version` (one replica wins), the outbox relay on
+  `FOR UPDATE SKIP LOCKED`, the STOMP fan-out on Redis pub/sub.
+- Proof: in-cluster k6 drove booking to 225 % of its CPU request → 2 replicas; then **100 different users held the
+  same seat at the same moment on fresh connections: exactly 1 × 201 and 99 × 409**; the per-pod counters showed
+  both pods answered (47 + 52 conflicts); the database held one active hold. The load ran in the cluster on purpose:
+  through the ingress, every request comes from one IP and the gateway's per-IP rate limit would cap it.
+
+**Registry access: the trade-off**
+- Nexus' Docker port is bound to 127.0.0.1, which the minikube node (a container) can't reach. I joined the Nexus
+  container to the `minikube` Docker network with the alias `nexus` and allowed plain HTTP for exactly
+  `nexus:8092` (`--insecure-registry`, a containerd `hosts.toml`). Nothing is published to the LAN; the cost is that
+  the node and pods can reach all of Nexus' ports (authenticated) over a host-only bridge. Rejected: publishing
+  192.168.49.1:8092 from the dev-tools compose, which fails whenever the minikube network doesn't exist.
+
+**ingress-nginx is retired: why it's still here**
+- Upstream archived it in March 2026 (no more security fixes); minikube still ships it as its default ingress addon.
+  I kept it for the local cluster (host-only network) because the chart takes `className` and annotations from
+  values; k3s on AWS (P16) ships Traefik, so the production path never depends on it. Saying this out loud beats an
+  interviewer finding it.
+
+**Renovate, but no pipeline storm**
+- Renovate opens weekly, grouped PRs for base images (tag + digest, including `FROM ${ARG}` defaults via a regex
+  manager), the CI tool images, the ArgoCD chart, Maven and npm, never automerged. Jenkins discovers `renovate/*`
+  branches but never builds them automatically (a build strategy): a person starts the run before merging. Trivy is
+  the real test of a base-image bump.
+
+### Likely questions (short model answers)
+1. **"Why GitOps instead of `helm upgrade` from Jenkins?"** Then the cluster's state lives in a pipeline log, Jenkins
+   needs cluster credentials, and drift goes unnoticed. With GitOps the desired state is a reviewed commit, the
+   cluster pulls it (CI never holds cluster credentials), drift is corrected automatically, and rollback is
+   `git revert`. I proved each: a deploy, a revert, and a hand edit reverted in a second.
+2. **"You edited the Deployment by hand and ArgoCD didn't revert it. Is self-heal broken?"** No. ArgoCD's diff is
+   three-way, like `kubectl apply`: it reverts fields that git manages (my changed replica count and image were back
+   in a second) but an extra env var that git never declared isn't drift by its rules. If you need "nothing but git",
+   you replace (`Replace=true`) or lock the namespace down with RBAC/admission policy, so people can't edit at all.
+3. **"How does your manual approval avoid blocking the build server?"** `input` runs in a stage with `agent none`, so
+   it holds no executor; it's wrapped in `timeout`. While build #12 waited, another job ran on our single executor.
+   A timeout or rejection is recorded, not a failure: dev is deployed, prod simply wasn't approved.
+4. **"What does `readOnlyRootFilesystem` break, and how did you handle it?"** Anything that writes outside volumes:
+   Tomcat's work dir, the JVM's perf data, Netty unpacking its native library (needs exec on `/tmp`), nginx's
+   envsubst config and temp files. Each got an emptyDir; Kafka, which writes config next to its shipped files, is the
+   one documented exception. Verified with `touch /x` in each pod.
+5. **"Your HPA made ArgoCD report Degraded on every rollout. Why, and what did you do?"** A new pod has no CPU sample
+   for a minute or two, so the HPA reports "unable to compute replicas", and ArgoCD's built-in check calls that
+   Degraded: the first sync on a fresh cluster even failed and retried. I added a Lua health override: "no metrics
+   yet" is Progressing; any other scaling failure stays Degraded, so real problems still show. Tested offline with
+   `argocd admin settings resource-overrides health`, then on the next rollout: Progressing → Healthy, sync on the
+   first attempt. The trade-off: a metrics-server that never comes back would look "Progressing" forever, so P15
+   alerts on it.
+
+### Gotchas
+- **nginx's `resolver` ignores resolv.conf's search domains:** `gateway:8080` works in Docker, not in Kubernetes;
+  use the Service's full name.
+- **Service links:** Kubernetes injects `<SVC>_PORT=tcp://…` for every Service; the `apache/kafka` image turns every
+  `KAFKA_*` variable into config. `enableServiceLinks: false`.
+- **A running build's `build.xml` already has a provisional `<result>`**: wait for `Finished:` in the log.
+- **`kubectl apply` without `-n` in a script** sends the object to the context's namespace (my first k6 Job sat in
+  `default` without its ConfigMap).
+- **Playwright's `getByLabel` is a substring match:** "Movie" also matches "Find a movie". Use `exact: true`.
+- **`context.cookies(url)` filters by path:** a cookie with `Path=/api/v1/auth` is missing from `cookies('/')`.
+- **An Anaconda `curl` brings its own CA list:** mkcert's CA in the system store doesn't help it.
+- **ArgoCD 3.x doesn't store per-resource health in the Application** (it's in its cache): read the controller log
+  or the CLI, not `.status.resources[].health`.
+- **A job created by JCasC during Jenkins' start can lose its first build and its scan trigger**; one restart fixes
+  it.
+- **yq rewrites a whole file** (blank lines go): keep files CI edits in yq's layout.
+
+### Follow-ups
+- **P15:** kube-prometheus-stack as an ArgoCD app; `serviceMonitor.enabled=true`; alerts (HPA without metrics for
+  long, replicas at max, restarts, the Redis breaker); memory for it on a 6 GB node.
+- **P16:** Traefik equivalents of the ingress annotations and an HSTS decision; ECR pull access from the instance
+  role and "approved" → bump `values-aws.yaml`; the NetworkPolicy proof on k3s; encryption at rest.
+- **P17:** External Secrets instead of `k8s-secrets.sh`, same Secret names.

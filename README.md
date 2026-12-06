@@ -484,6 +484,8 @@ make devtools-status
 | Docker build | the six images, `localhost:8092/seatlock/<name>:<sha>` | a build fails |
 | Trivy | every image, scanned from a `docker save` tarball (no Docker socket) | a CRITICAL with a fix available |
 | Push images | main: `:<sha>` + `:main-latest`; tag `vX.Y.Z`: `:<sha>` + `:X.Y.Z` | the push fails |
+| Deploy dev (gitops) | main: commits the new tag to `seatlock-gitops` `values-dev.yaml` (ArgoCD rolls it out) | the push to seatlock-gitops fails (3 attempts) |
+| Prod approval | main, **no agent**: "Promote <sha> to prod?" for 15 min; records approved / rejected / no answer; deploys nothing until P16 | never (only an aborted build ends ABORTED) |
 
 - **Branches:** every branch runs everything up to Trivy; only `main` and release tags publish. Each branch gets its
   own Sonar projects (`seatlock-backend-<branch>`), so main's results are never overwritten.
@@ -500,9 +502,63 @@ make devtools-status
 Design and the findings of the first runs: [docs/progress/P13.md](docs/progress/P13.md) and
 [docs/interview-notes.md](docs/interview-notes.md#p13--ci-jenkins-sonarqube-nexus-dependency-check-trivy).
 
-## Deployment
+## Run on Kubernetes (minikube + ArgoCD, GitOps)
 
-*TODO: minikube with ArgoCD; AWS (k3s on EC2) with Terraform and Ansible.*
+The cluster runs what the [seatlock-gitops](https://github.com/NiranjanPT/seatlock-gitops) repository says: a Helm
+chart (`charts/seatlock`) with `values-dev.yaml`, synced by ArgoCD (auto-sync, prune, self-heal). Nobody deploys with
+`kubectl apply`: every green `main` build commits its image tag to `values-dev.yaml` ("Deploy dev (gitops)"), ArgoCD
+rolls it out, and a rollback is a `git revert` of that commit.
+
+```
+Jenkins (main) ─push images─► Nexus ◄─pull (nexus:8092)─┐
+      └─ commit tag ─► seatlock-gitops ◄─poll 3 min─ ArgoCD ─► minikube: namespace seatlock-dev
+```
+
+**One-time setup** (in this order; the steps marked *you* need sudo or a password):
+```bash
+sudo apt install mkcert libnss3-tools && mkcert -install      # you: local CA into the system store and Chrome
+make devtools-up                                               # Nexus must run: the cluster pulls from it
+make k8s-up                                                    # minikube v1.37.0, 4 CPU, 6 GB, ingress + metrics-server
+echo "$(minikube ip) seatlock.local s3.seatlock.local argocd.seatlock.local mail.seatlock.local" | sudo tee -a /etc/hosts   # you
+make k8s-secrets      # you type the seatlock-pull password; the rest comes from .env (never in git)
+make k8s-tls          # mkcert certificate -> Secret seatlock-tls
+make k8s-push-minio   # you type the seatlock-ci password; pushes seatlock/minio only if Nexus lacks it
+make argocd-up        # ArgoCD (pinned) + the app-of-apps; the first sync takes ~3-5 minutes
+make k8s-status       # minikube, ArgoCD sync/health, pods, image tag, HPA, Nexus attachment, free disk
+```
+
+| URL | What |
+|---|---|
+| https://seatlock.local | the app (SPA, `/api`, `/ws` over `wss://`); empty except the bootstrap admin from `.env` |
+| https://s3.seatlock.local | MinIO for the browser's presigned poster upload (CORS: the app's origin only) |
+| https://mail.seatlock.local | Mailpit, the ticket emails |
+| https://argocd.seatlock.local | ArgoCD |
+
+- **ArgoCD admin password:** first login with `argocd admin initial-password -n argocd`, then change it and delete
+  `argocd-initial-admin-secret`. If the initial password does not work, or is forgotten: **reset** it by putting a new
+  bcrypt hash into `argocd-secret` (commands in the
+  [seatlock-gitops README](https://github.com/NiranjanPT/seatlock-gitops#argocd-admin-password); summary in
+  [`scripts/ci-bootstrap.md`](scripts/ci-bootstrap.md) section 5). `make argocd-up` keeps a reset password.
+- **curl and the mkcert certificate:** curl must use the system CA store (where `mkcert -install` put its CA).
+  `/usr/bin/curl` does; Anaconda's curl brings its own list and fails with "unable to get local issuer certificate":
+  run `PATH=/usr/bin:$PATH BASE_URL=https://seatlock.local make smoke`.
+- **Images** come from the local Nexus: the node reaches the Nexus container as `nexus:8092` over the host-only
+  minikube network (plain HTTP for that one registry name, a read-only pull user). Nothing is published to the LAN.
+- **Hardening:** non-root, read-only root filesystem, no capabilities, seccomp, no ServiceAccount token; booking-service
+  autoscales 1-2 (HPA on CPU); PodDisruptionBudgets; NetworkPolicies are in the chart but off on minikube (its CNI does
+  not enforce them) and on for k3s.
+- **Secrets** are Kubernetes Secrets created from `.env` by `make k8s-secrets`: base64, not encrypted at rest on
+  minikube. External Secrets (AWS Secrets Manager) replaces them in P17.
+- **Memory:** the cluster (all pods) needs about 4-4.5 GiB of its 6 GiB cap; Nexus must run for pulls. Stop SonarQube
+  when no pipeline runs.
+- `make k8s-down` stops the cluster and keeps everything; deleting it is a deliberate `minikube delete`.
+
+Design, the verification and its numbers: [docs/progress/P14.md](docs/progress/P14.md),
+[docs/interview-notes.md](docs/interview-notes.md#p14--kubernetes-helm-argocd-gitops).
+
+## Deployment on AWS
+
+*TODO (P16): k3s on EC2 with Terraform and Ansible, images from ECR, `values-aws.yaml`.*
 
 ## Monitoring
 
