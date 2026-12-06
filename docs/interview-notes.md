@@ -2158,7 +2158,8 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 
 **Non-root, read-only, small attack surface**
 - The runtime runs as **numeric uid 10001** (Kubernetes' `runAsNonRoot` can only verify a numeric user); the app files
-  stay owned by root, so the process cannot rewrite its own code. nginx is `nginx-unprivileged` (uid 101, port 8080).
+  stay owned by root, so the process cannot rewrite its own code. nginx is `nginx-unprivileged` (uid 101, port 8080); since P13 the official
+  `nginx` image, made unprivileged in our own Dockerfile the same way (see P13).
 - Compose: `no-new-privileges`, `cap_drop: [ALL]`, and **`read_only: true`** for the Java services, with only a 64 MB
   tmpfs `/tmp` (Tomcat's work directory, JVM perf data). It must be `exec`: Netty unpacks its native epoll library
   into `/tmp` and loads it from there. `touch /app/x` fails inside the container; this prepares Kubernetes'
@@ -2365,3 +2366,15 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
    server: `@Size` on the genre list and on each genre, now pinned by an IT that expects 400.
    - *Follow-up: "Why not just set maxLength?"* Defence in depth: the browser limit is a convenience for honest
      users, the server limit is the one that counts, and a linear algorithm doesn't depend on either.
+4. **"Has your vulnerability gate ever stopped a build?"** Yes, on purpose. Trivy fails the build only on a CRITICAL
+   that has a fix available. Build #5 stopped at the frontend image: 5 CRITICAL in the base,
+   `nginx-unprivileged:1.30.6` (brotli, and four nginx use-after-free/HTTP/2 bugs), because that image hadn't been
+   rebuilt for seven weeks. Nothing was pushed. The official `nginx:1.30.8` had the fixes, so I moved to it, pinned by
+   tag and digest, and made it unprivileged in our own Dockerfile (uid 101, port 8080, pid and temp files in `/tmp`).
+   Before committing I checked the SPA fallback, the WebSocket upgrade (101), the API proxy, the CSP from env, gzip,
+   the 404s, uid 101 for every process and zero capabilities.
+   - *Follow-up: "Why not just ignore the nginx CVEs? You don't use the mail proxy or HTTP/2."* Because a fixed image
+     existed. An ignore would leave the vulnerable binary in the image, and the reasoning breaks silently the day
+     someone enables HTTP/2. Ignores are for findings without a fix, each with a written reason.
+   - *Follow-up: "Why pin by digest as well?"* A tag can be re-pushed; a digest can't. After the Trivy supply-chain
+     incident in March 2026 I pin what I build on by content, and bumps are deliberate commits.
