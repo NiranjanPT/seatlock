@@ -92,6 +92,17 @@ JENKINS_API_TOKEN=<token>
 ```
 It lets scripts (and Claude Code) start builds and read stage times through the REST API. Revoke it when P13 is done.
 
+## 5. ArgoCD on minikube (P14): first login and password reset
+`make argocd-up` installs ArgoCD (chart pinned in `seatlock-gitops/bootstrap/argocd/versions.env`); UI and CLI at
+https://argocd.seatlock.local (needs `make k8s-tls` and the /etc/hosts line).
+- **First login:** `argocd admin initial-password -n argocd`, then `argocd login argocd.seatlock.local --grpc-web
+  --username admin`, `argocd account update-password`, `kubectl -n argocd delete secret argocd-initial-admin-secret`.
+- **Reset** (forgotten password, or the initial secret does not work, as on 6 Dec 2026): put a new bcrypt hash into
+  `argocd-secret`; the exact commands, with the password read without echo, are in the seatlock-gitops README
+  ("ArgoCD admin password"). A new `admin.passwordMtime` ends every older session. `make argocd-up` keeps the reset
+  password (the chart renders argocd-secret without data keys; Helm's three-way merge leaves the live keys alone:
+  checked by the hash's fingerprint before and after an upgrade).
+
 ## Why there is no webhook from GitHub
 GitHub cannot reach a laptop behind NAT. The multibranch jobs `seatlock` and `seatlock-gitops` scan their repositories
 every 2 minutes instead (`periodicFolderTrigger`, casc.yaml). They build every new commit of every branch, except

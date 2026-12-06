@@ -33,5 +33,7 @@ ArgoCD is up: https://argocd.seatlock.local (needs the /etc/hosts entry and make
     argocd login argocd.seatlock.local --grpc-web --username admin
     argocd account update-password
     kubectl -n argocd delete secret argocd-initial-admin-secret
+  Forgotten password, or the initial one does not work: reset it through argocd-secret
+    (scripts/ci-bootstrap.md section 5, commands in the seatlock-gitops README)
   Applications: kubectl -n argocd get applications   (or make k8s-status)
 MSG
