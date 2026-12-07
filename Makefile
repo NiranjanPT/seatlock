@@ -17,7 +17,9 @@ VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<ve
 .PHONY: help infra-up infra-down infra-ps build test run stop status smoke fe-install fe-dev fe-lint fe-test fe-build \
         images app-guard app-up app-down app-logs app-ps devtools-up devtools-down devtools-status \
         k8s-up k8s-down k8s-secrets k8s-tls k8s-push-minio argocd-up k8s-status \
-        monitoring-secrets monitoring-status argocd-pause argocd-resume drill-redis drill-service drill-dlt
+        monitoring-secrets monitoring-status argocd-pause argocd-resume drill-redis drill-service drill-dlt \
+        aws-plan aws-apply aws-up aws-start aws-stop aws-status aws-myip aws-demo-open aws-demo-close aws-ssh \
+        aws-kubeconfig aws-ansible aws-smoke aws-plan-destroy aws-destroy aws-destroy-all
 
 help: ## List the available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -167,3 +169,55 @@ drill-service: ## Alert drill: a service to 0 (S=catalog-service) -> SeatlockSer
 
 drill-dlt: ## Alert drill: Mailpit to 0 + smoke.sh -> dead letters -> NotificationDeadLetters -> Slack -> resolved
 	scripts/drills/dlt.sh
+
+# ---- AWS (P16: k3s on one EC2 instance, Terraform in infra/terraform, Ansible in infra/ansible; scripts/aws.sh).
+#      Every session: `make aws-myip` FIRST (the security group allows one IP: SSH, the k3s API, HTTPS).
+#      Costs: ~$0.13/h running; stopped ~$6.9/month (EBS + Elastic IP); README "Deploy to AWS".
+
+aws-plan: ## Terraform plan of both stacks (shared, prod), saved for review; nothing applied
+	scripts/aws.sh plan
+
+aws-apply: ## Apply the plans saved by aws-plan, unchanged (asks "yes"), then write the Ansible inventory
+	scripts/aws.sh apply
+
+aws-up: ## aws-plan + aws-apply in one go (still asks "yes")
+	scripts/aws.sh up
+
+aws-start: ## Start the instance (applies only the state change), wait for https://<host>/healthz
+	scripts/aws.sh start
+
+aws-stop: ## Stop the instance (EBS and Elastic IP kept, data kept); applies only the state change
+	scripts/aws.sh stop
+
+aws-status: ## State, host, your IP vs the allowed one, next auto-stop, ArgoCD, budget, credits left, drift
+	@scripts/aws.sh status
+
+aws-myip: ## Allow your CURRENT public IP (SSH, k3s API, HTTPS): run first in every session
+	scripts/aws.sh myip
+
+aws-demo-open: ## Open HTTPS (443) to everyone for a demo (80 is always open: ACME + redirect only)
+	scripts/aws.sh demo-open
+
+aws-demo-close: ## Back to HTTPS from your IP only
+	scripts/aws.sh demo-close
+
+aws-ssh: ## SSH to the node (checks your IP first)
+	scripts/aws.sh ssh
+
+aws-kubeconfig: ## Fetch the k3s kubeconfig to ~/.kube/seatlock-aws (0600, never committed)
+	scripts/aws.sh kubeconfig
+
+aws-ansible: ## Run the Ansible playbook (k3s, Traefik, ArgoCD, Secrets, root app); a second run must be changed=0
+	scripts/aws.sh ansible
+
+aws-smoke: ## scripts/smoke.sh against https://<host> with the AWS admin (credentials from ~/.config/seatlock/aws)
+	scripts/aws.sh smoke
+
+aws-plan-destroy: ## Show what aws-destroy would remove (nothing applied)
+	scripts/aws.sh plan-destroy
+
+aws-destroy: ## Destroy the prod stack (asks for the account id); a new aws-up starts EMPTY on a new host
+	scripts/aws.sh destroy
+
+aws-destroy-all: ## aws-destroy + the shared stack (ECR repos only if empty, CI policy, budget)
+	scripts/aws.sh destroy-all
