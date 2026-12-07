@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # `make k8s-tls`: one TLS certificate for every SeatLock host on minikube, issued by mkcert's local CA, loaded as the
-# Secret `seatlock-tls` into seatlock-dev (the app's Ingresses) and argocd (ArgoCD's Ingress).
+# Secret `seatlock-tls` into seatlock-dev (the app's Ingresses), argocd (ArgoCD's Ingress) and monitoring (Grafana's).
 #
 #   seatlock.local        the SPA, /api, /ws (wss://)
 #   s3.seatlock.local     MinIO for the browser's presigned poster PUT/GET
 #   argocd.seatlock.local ArgoCD's UI
 #   mail.seatlock.local   Mailpit's inbox
+#   grafana.seatlock.local Grafana (P15; Prometheus and Alertmanager have no Ingress: port-forward only)
 #
 # One-time setup, by you (it changes system trust stores, so it needs sudo):
 #   sudo apt install mkcert libnss3-tools && mkcert -install
@@ -16,11 +17,11 @@
 # laptop's browsers would trust. It never leaves this machine and is never copied into the cluster or git.
 # The certificate and its key live outside the repository, in ~/.local/share/seatlock/tls (key mode 600).
 set -euo pipefail
-HOSTS=(seatlock.local s3.seatlock.local argocd.seatlock.local mail.seatlock.local)
+HOSTS=(seatlock.local s3.seatlock.local argocd.seatlock.local mail.seatlock.local grafana.seatlock.local)
 DIR="${SEATLOCK_TLS_DIR:-$HOME/.local/share/seatlock/tls}"
 CERT="$DIR/seatlock.pem"
 KEY="$DIR/seatlock-key.pem"
-NAMESPACES=(seatlock-dev argocd)
+NAMESPACES=(seatlock-dev argocd monitoring)
 
 die() { echo "k8s-tls: $*" >&2; exit 1; }
 command -v mkcert >/dev/null || die "mkcert is not installed: sudo apt install mkcert libnss3-tools && mkcert -install"

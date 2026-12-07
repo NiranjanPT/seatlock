@@ -15,7 +15,10 @@ set -euo pipefail
 PROFILE="${MINIKUBE_PROFILE:-minikube}"
 K8S_VERSION="${K8S_VERSION:-v1.37.0}"   # minikube v1.39.0's default (its preload is cached locally)
 CPUS="${MINIKUBE_CPUS:-4}"
-MEMORY="${MINIKUBE_MEMORY:-6g}"         # a cap for the node container, not a reservation
+# A cap for the node container, not a reservation. 7g since P15 (the monitoring stack adds ~1.2 GiB to the app's
+# ~3.7 GiB). minikube applies --memory only when it creates a cluster; an existing node was raised live, without a
+# restart, with `docker update --memory 7g --memory-swap 14g minikube` (persists across Docker restarts).
+MEMORY="${MINIKUBE_MEMORY:-7g}"
 MIN_FREE_GB="${MIN_FREE_GB:-8}"
 NEXUS_CONTAINER="${NEXUS_CONTAINER:-seatlock-devtools-nexus-1}"
 REGISTRY_HOST=nexus
