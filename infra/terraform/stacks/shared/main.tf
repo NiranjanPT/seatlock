@@ -30,6 +30,14 @@ resource "aws_ecr_repository" "app" {
   }
 }
 
+# Blob mounting (ECR, Jan 2026; free): a push of a layer that another repository of this registry already holds is a
+# mount, not an upload. The five Spring images share their JRE base layers, so on a flaky uplink only the first image
+# uploads them. Docker asks for the mount by itself; the pusher needs GetDownloadUrlForLayer on the source repository.
+resource "aws_ecr_account_setting" "blob_mounting" {
+  name  = "BLOB_MOUNTING"
+  value = "ENABLED"
+}
+
 # Storage costs money ($0.10/GB-month): keep what is needed for rollbacks, expire the rest. ECR evaluates the rules
 # by priority, and an image matched by a rule's tag filter is never expired by a lower-priority rule.
 resource "aws_ecr_lifecycle_policy" "app" {
@@ -91,6 +99,8 @@ data "aws_iam_policy_document" "ci_push" {
     actions = [
       "ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload",
       "ecr:PutImage", "ecr:BatchGetImage", "ecr:DescribeImages",
+      # blob mounting: reading a layer of a sibling repository to mount it
+      "ecr:GetDownloadUrlForLayer",
     ]
     resources = [for r in aws_ecr_repository.app : r.arn]
   }
