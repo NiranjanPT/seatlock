@@ -63,7 +63,9 @@ override.tf.json
 
 # Plans saved by scripts/aws.sh (they can contain sensitive values in clear text)
 tfplan
+tfplan.txt
 *.tfplan.txt
+.init.err
 
 # ---- Ansible
 *.retry

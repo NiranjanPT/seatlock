@@ -8,6 +8,7 @@ locals {
 }
 
 # ---------------------------------------------------------------------------------------------------- firewall
+# Rule descriptions: AWS allows only a-zA-Z0-9, spaces and ._-:/()#,@[]+=&;{}!$* (no apostrophes, no ~)
 resource "aws_security_group" "node" {
   name        = "${var.name}-node"
   description = "k3s node: SSH and the k3s API from the operator only; HTTP for ACME + redirect; HTTPS operator or demo"
@@ -17,7 +18,7 @@ resource "aws_security_group" "node" {
 
 resource "aws_vpc_security_group_ingress_rule" "ssh" {
   security_group_id = aws_security_group.node.id
-  description       = "SSH (Ansible) from the operator's IP"
+  description       = "SSH (Ansible) from the operator IP"
   cidr_ipv4         = var.operator_cidr
   ip_protocol       = "tcp"
   from_port         = 22
@@ -26,7 +27,7 @@ resource "aws_vpc_security_group_ingress_rule" "ssh" {
 
 resource "aws_vpc_security_group_ingress_rule" "k3s_api" {
   security_group_id = aws_security_group.node.id
-  description       = "k3s API (kubectl, ~/.kube/seatlock-aws) from the operator's IP"
+  description       = "k3s API (kubectl) from the operator IP"
   cidr_ipv4         = var.operator_cidr
   ip_protocol       = "tcp"
   from_port         = 6443
@@ -46,7 +47,7 @@ resource "aws_vpc_security_group_ingress_rule" "http" {
 
 resource "aws_vpc_security_group_ingress_rule" "https" {
   security_group_id = aws_security_group.node.id
-  description       = var.public_web ? "HTTPS: open to everyone (demo mode)" : "HTTPS: the operator's IP only"
+  description       = var.public_web ? "HTTPS: open to everyone (demo mode)" : "HTTPS: the operator IP only"
   cidr_ipv4         = var.public_web ? "0.0.0.0/0" : var.operator_cidr
   ip_protocol       = "tcp"
   from_port         = 443
@@ -55,7 +56,7 @@ resource "aws_vpc_security_group_ingress_rule" "https" {
 
 resource "aws_vpc_security_group_egress_rule" "all" {
   security_group_id = aws_security_group.node.id
-  description       = "Outbound: package mirrors, GitHub (ArgoCD), ECR, S3, Let's Encrypt"
+  description       = "Outbound: package mirrors, GitHub (ArgoCD), ECR, S3, Lets Encrypt"
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "-1"
 }
