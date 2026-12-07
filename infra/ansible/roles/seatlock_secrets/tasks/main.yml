@@ -1,0 +1,72 @@
+# The app's Secrets in seatlock-prod, until P17 moves them to SSM Parameter Store + External Secrets (same names, so
+# the chart does not change). The AWS counterpart of scripts/k8s-secrets.sh, with two differences:
+#   - the values are GENERATED once on the operator's machine (~/.config/seatlock/aws, 0700/0600) and reused on every
+#     run (Ansible's password lookup), not copied from the laptop's .env: prod shares no secret with dev;
+#   - no seatlock-s3 (catalog uses the instance profile) and no registry secret (the kubelet's ECR credential provider).
+# The admin's email is the laptop's ADMIN_EMAIL (a login name; mail only reaches Mailpit); the password is new.
+# Nothing here is ever printed (no_log), and the files never leave the operator's machine except into the Secrets.
+- name: Local secrets directory (0700)
+  ansible.builtin.file:
+    path: "{{ seatlock_secrets_dir }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+- name: The admin's email, once (from the repository's .env)
+  ansible.builtin.copy:
+    dest: "{{ seatlock_secrets_dir }}/admin_email"
+    content: "{{ lookup('ansible.builtin.ini', 'ADMIN_EMAIL', type='properties', file=playbook_dir ~ '/../../.env') }}"
+    mode: "0600"
+    force: false
+  delegate_to: localhost
+  become: false
+  no_log: true
+
+- name: Generate (first run) or read (later runs) the values
+  ansible.builtin.set_fact:
+    # HS256 needs >= 32 bytes; 64 characters of [A-Za-z0-9] are ~380 bits
+    seatlock_secrets_jwt_secret: "{{ lookup('password', seatlock_secrets_dir ~ '/jwt_secret', length=64, chars=seatlock_secrets_chars) }}"
+    seatlock_secrets_db_password: "{{ lookup('password', seatlock_secrets_dir ~ '/db_password', length=32, chars=seatlock_secrets_chars) }}"
+    seatlock_secrets_admin_password: "{{ lookup('password', seatlock_secrets_dir ~ '/admin_password', length=24, chars=seatlock_secrets_chars) }}"
+    seatlock_secrets_admin_email: "{{ lookup('ansible.builtin.file', seatlock_secrets_dir ~ '/admin_email') }}"
+  vars:
+    # Letters and digits only: safe in YAML, URLs and shells without quoting
+    seatlock_secrets_chars: [ascii_letters, digits]
+  no_log: true
+
+- name: Namespace {{ seatlock_namespace }}
+  ansible.builtin.include_tasks: ../../../tasks/kubectl-apply.yml
+  vars:
+    what: Namespace {{ seatlock_namespace }}
+    manifest: |
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ seatlock_namespace }}
+
+- name: Secrets seatlock-jwt, seatlock-db, seatlock-admin
+  ansible.builtin.include_tasks: ../../../tasks/kubectl-apply.yml
+  vars:
+    what: Secret {{ item.name }}
+    secret: true
+    manifest: |
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: {{ item.name }}
+        namespace: {{ seatlock_namespace }}
+        labels:
+          app.kubernetes.io/managed-by: ansible-seatlock-secrets
+      type: Opaque
+      stringData:
+        {{ item.data | to_nice_yaml(indent=2) | indent(2) }}
+  loop:
+    - name: seatlock-jwt
+      data: {JWT_SECRET: "{{ seatlock_secrets_jwt_secret }}"}
+    - name: seatlock-db
+      data: {DB_USERNAME: seatlock, DB_PASSWORD: "{{ seatlock_secrets_db_password }}"}
+    - name: seatlock-admin
+      data: {ADMIN_EMAIL: "{{ seatlock_secrets_admin_email }}", ADMIN_PASSWORD: "{{ seatlock_secrets_admin_password }}"}
+  loop_control:
+    label: "{{ item.name }}"

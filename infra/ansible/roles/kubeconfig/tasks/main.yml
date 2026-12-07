@@ -1,0 +1,20 @@
+# The operator's kubeconfig for the k3s API (6443, open to the operator's IP only): ~/.kube/seatlock-aws, 0600, never
+# in git. It holds the cluster-admin client key: never shown in the log.
+- name: Read the node's admin kubeconfig
+  ansible.builtin.slurp:
+    src: /etc/rancher/k3s/k3s.yaml
+  register: kubeconfig_k3s
+  no_log: true
+
+- name: "~/.kube/seatlock-aws on the operator's machine (server = the Elastic IP)"
+  ansible.builtin.copy:
+    dest: "{{ lookup('env', 'HOME') }}/.kube/seatlock-aws"
+    mode: "0600"
+    content: >-
+      {{ kubeconfig_k3s.content | b64decode
+         | replace('https://127.0.0.1:6443', 'https://' ~ public_ip ~ ':6443')
+         | regex_replace('(?m): default$', ': seatlock-aws') }}
+  delegate_to: localhost
+  become: false
+  no_log: true
+  diff: false

@@ -1,0 +1,14 @@
+# The k3s node for SeatLock prod, from a fresh Ubuntu 24.04 to "ArgoCD deploys seatlock-prod from git".
+# Idempotent: a second run must report changed=0 (P16 acceptance).
+- name: SeatLock k3s node
+  hosts: all
+  gather_facts: true
+  become: true
+  roles:
+    - common             # OS updates, SSH hardening, unattended security upgrades, sysctls
+    - k3s                # pinned k3s, secrets encryption, ECR credential provider, graceful shutdown
+    - kubeconfig         # ~/.kube/seatlock-aws on the operator's machine (0600)
+    - traefik            # Let's Encrypt (ACME HTTP-01), HTTP->HTTPS, client IP kept, ACME storage persisted
+    - argocd             # pinned ArgoCD via k3s' Helm controller + a NetworkPolicy that keeps it away from IMDS
+    - seatlock_secrets   # the app Secrets until P17 (External Secrets) replaces them
+    - gitops_root        # the app of apps for AWS: argocd/aws/root.yaml -> seatlock-prod

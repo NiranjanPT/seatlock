@@ -1,0 +1,14 @@
+# Managed by Ansible (infra/ansible/roles/argocd) from seatlock-gitops bootstrap/argocd/{versions.env,values*.yaml}
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: argocd
+  namespace: kube-system
+spec:
+  repo: {{ argocd_chart_repo }}
+  chart: argo-cd
+  version: {{ argocd_chart_version }}
+  targetNamespace: argocd
+  createNamespace: true
+  valuesContent: |-
+    {{ argocd_values | to_nice_yaml(indent=2, width=120) | indent(4) }}

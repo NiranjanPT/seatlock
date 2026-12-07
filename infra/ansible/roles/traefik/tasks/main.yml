@@ -1,0 +1,17 @@
+# k3s' bundled Traefik, configured through a HelmChartConfig that k3s picks up from its manifests directory. The file
+# lives in seatlock-gitops (bootstrap/k3s/traefik-config.yaml): Let's Encrypt resolvers, HTTP->HTTPS, the ACME
+# storage on a volume, externalTrafficPolicy Local.
+- name: Traefik config from seatlock-gitops
+  ansible.builtin.copy:
+    src: "{{ gitops_dir }}/bootstrap/k3s/traefik-config.yaml"
+    dest: /var/lib/rancher/k3s/server/manifests/traefik-config.yaml
+    mode: "0600"
+
+- name: Wait for Traefik to be rolled out with it
+  ansible.builtin.command:
+    cmd: k3s kubectl -n kube-system rollout status deployment/traefik --timeout=60s
+  register: traefik_rollout
+  retries: 15
+  delay: 20
+  until: traefik_rollout.rc == 0
+  changed_when: false

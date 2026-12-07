@@ -1,0 +1,30 @@
+# Every version and checksum the playbook installs, in one place (checked 7 Dec 2026).
+
+# k3s: the stable channel (https://update.k3s.io/v1-release/channels). Bundles Traefik v3.7.19 (chart 42.4.1).
+k3s_version: v1.37.3+k3s1
+# sha256sum-amd64.txt of the release, line "k3s"
+k3s_sha256: 08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c
+k3s_node_name: seatlock-k3s
+
+# The kubelet's ECR image credential provider (kubernetes/cloud-provider-aws), matching the Kubernetes minor.
+# It gets short-lived pull tokens with the instance profile: no pull secret, no keys on the node.
+ecr_credential_provider_version: v1.37.0
+ecr_credential_provider_sha256: 842e0fd8159f5ed8df2f38e6521e1e4f0a1ee80cf1e1ac119bbf20bf9c20681c
+
+# The gitops repository's working copy on the operator's machine: ArgoCD's values, Traefik's config and the root app
+# come from there (committed and pushed: ArgoCD itself reads GitHub, these bootstrap files are applied from here)
+gitops_dir: "{{ playbook_dir }}/../../../seatlock-gitops"
+
+# App namespace on AWS
+seatlock_namespace: seatlock-prod
+
+# Secrets until P17: generated once on the operator's machine, kept there (0700 dir, 0600 files), never printed
+seatlock_secrets_dir: "{{ lookup('env', 'HOME') }}/.config/seatlock/aws"
+
+# Monitoring on AWS (P16 decision: off, memory). true = the optional slim kube-prometheus-stack app.
+aws_monitoring: false
+
+# Downloads: GitHub and registries were slow on some days
+download_retries: 5
+download_delay: 20
+download_timeout: 120

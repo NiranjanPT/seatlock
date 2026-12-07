@@ -1,0 +1,23 @@
+# Hand the cluster to git: the one Application applied by hand (here), the app of apps for AWS. It syncs everything
+# in seatlock-gitops argocd/aws/apps/ (seatlock-prod: the chart with values-aws.yaml). From here on, a deployment is
+# a commit (the pipeline's approved prod bump), never a kubectl.
+- name: Root application seatlock-root-aws
+  ansible.builtin.include_tasks: ../../../tasks/kubectl-apply.yml
+  vars:
+    what: Application argocd/seatlock-root-aws
+    manifest: "{{ lookup('file', gitops_dir ~ '/argocd/aws/root.yaml') }}"
+
+# Monitoring on AWS is a switch (P16: off, to keep memory for the app): -e aws_monitoring=true adds the slim stack
+- name: Optional monitoring (aws_monitoring={{ aws_monitoring }})
+  ansible.builtin.include_tasks: ../../../tasks/kubectl-apply.yml
+  vars:
+    what: Application argocd/monitoring-aws
+    manifest: "{{ lookup('file', gitops_dir ~ '/argocd/aws/optional/monitoring.yaml') }}"
+  when: aws_monitoring | bool
+
+- name: Monitoring switched off -> remove its Application (ArgoCD then prunes the stack)
+  ansible.builtin.command:
+    cmd: k3s kubectl -n argocd delete application monitoring-aws --ignore-not-found --wait=false
+  register: gitops_root_monitoring_off
+  changed_when: "'deleted' in gitops_root_monitoring_off.stdout"
+  when: not (aws_monitoring | bool)

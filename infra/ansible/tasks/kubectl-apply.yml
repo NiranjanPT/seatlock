@@ -1,0 +1,21 @@
+# Applies one manifest with the node's kubectl, idempotently and honestly: `kubectl diff` first (exit 0 = nothing to
+# change, 1 = differences), `kubectl apply` only then. So a second playbook run reports changed=0 for real, and no
+# Python Kubernetes client is needed anywhere. Server-side diff/apply: the API server's own view, defaults included.
+#   vars: manifest (YAML string), what (label), secret (bool: hide the manifest and the diff from the log)
+- name: "Diff: {{ what }}"
+  ansible.builtin.command:
+    cmd: k3s kubectl diff --server-side --field-manager=ansible -f -
+    stdin: "{{ manifest }}"
+  register: kubectl_diff
+  changed_when: false
+  failed_when: kubectl_diff.rc > 1
+  no_log: "{{ secret | default(false) }}"
+
+- name: "Apply: {{ what }}"
+  ansible.builtin.command:
+    cmd: k3s kubectl apply --server-side --field-manager=ansible -f -
+    stdin: "{{ manifest }}"
+  when: kubectl_diff.rc == 1
+  # runs only when the diff found a difference: then it changes something by definition
+  changed_when: true
+  no_log: "{{ secret | default(false) }}"

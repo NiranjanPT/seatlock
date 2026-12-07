@@ -1,0 +1,18 @@
+# Managed by Ansible (infra/ansible/roles/k3s). k3s reads it at start: /etc/rancher/k3s/config.yaml
+node-name: {{ k3s_node_name }}
+# Only root may read the admin kubeconfig on the node (the operator gets a copy: make aws-kubeconfig)
+write-kubeconfig-mode: "0600"
+# The API server's certificate must be valid for the names kubectl uses from outside
+tls-san:
+  - {{ public_ip }}
+  - {{ public_host }}
+# Secrets are encrypted at rest in k3s' datastore (AES-CBC, key in /var/lib/rancher/k3s/server/cred/), on top of the
+# encrypted EBS volume. Proof: `k3s secrets-encrypt status`.
+secrets-encryption: true
+# Pull seatlock/* from ECR with the instance profile: the kubelet asks this plugin for a short-lived token
+image-credential-provider-bin-dir: /var/lib/rancher/credentialprovider/bin
+image-credential-provider-config: /var/lib/rancher/credentialprovider/config.yaml
+kubelet-arg:
+  # `make aws-stop` shuts the OS down: the kubelet first stops the pods (PostgreSQL, Kafka) cleanly, within 60 s
+  - "shutdown-grace-period=60s"
+  - "shutdown-grace-period-critical-pods=15s"

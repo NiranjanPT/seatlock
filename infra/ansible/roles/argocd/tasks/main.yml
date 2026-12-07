@@ -1,0 +1,50 @@
+# ArgoCD, pinned (seatlock-gitops bootstrap/argocd/versions.env), installed by k3s' own Helm controller from a
+# HelmChart manifest: no helm binary on the node, and the controller retries the chart download by itself. The values
+# are the minikube ones (bootstrap/argocd/values.yaml) with the AWS overrides on top (values-aws.yaml: no Ingress).
+- name: Read the pinned chart version
+  ansible.builtin.set_fact:
+    argocd_chart_repo: "{{ lookup('file', gitops_dir ~ '/bootstrap/argocd/versions.env') | regex_search('ARGOCD_CHART_REPO=(\\S+)', '\\1') | first }}"
+    argocd_chart_version: "{{ lookup('file', gitops_dir ~ '/bootstrap/argocd/versions.env') | regex_search('ARGOCD_CHART_VERSION=(\\S+)', '\\1') | first }}"
+    argocd_values: >-
+      {{ lookup('file', gitops_dir ~ '/bootstrap/argocd/values.yaml') | from_yaml
+         | combine(lookup('file', gitops_dir ~ '/bootstrap/argocd/values-aws.yaml') | from_yaml, recursive=true) }}
+
+- name: "ArgoCD as a k3s HelmChart: {{ argocd_chart_version }}"
+  ansible.builtin.template:
+    src: argocd-helmchart.yaml.j2
+    dest: /var/lib/rancher/k3s/server/manifests/argocd.yaml
+    mode: "0600"
+
+- name: "Wait for ArgoCD (the chart comes from GitHub: up to 15 minutes)"
+  ansible.builtin.command:
+    cmd: k3s kubectl -n argocd rollout status deployment/argocd-server --timeout=60s
+  register: argocd_rollout
+  retries: 15
+  delay: 30
+  until: argocd_rollout.rc == 0
+  changed_when: false
+
+- name: Keep ArgoCD's pods away from the instance profile (IMDS); everything else they need stays open
+  ansible.builtin.include_tasks: ../../../tasks/kubectl-apply.yml
+  vars:
+    what: NetworkPolicy argocd/deny-imds
+    manifest: |
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: deny-imds
+        namespace: argocd
+      spec:
+        # ArgoCD needs GitHub, the chart repositories and the API server, never the node's AWS credentials
+        podSelector: {}
+        policyTypes: [Egress]
+        egress:
+          # in-cluster: the API server, DNS, ArgoCD's own components (explicit: how ipBlock treats pod IPs is up to
+          # the network plugin)
+          - to:
+              - namespaceSelector: {}
+          # outside: everything except the metadata service
+          - to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+                  except: [169.254.169.254/32]

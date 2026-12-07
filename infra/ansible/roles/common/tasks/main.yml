@@ -1,0 +1,70 @@
+# The OS basics. The security group is the firewall (SSH and the k3s API from one IP), so no host firewall that
+# would fight k3s' own iptables rules.
+- name: Wait until the instance answers (a fresh start takes a minute)
+  ansible.builtin.wait_for_connection:
+    timeout: 300
+
+- name: Host name
+  ansible.builtin.hostname:
+    name: "{{ k3s_node_name }}"
+
+- name: Package lists (at most hourly)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  register: common_apt_cache
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+  until: common_apt_cache is succeeded
+
+- name: "Install the pending updates (safe upgrade: never removes packages)"
+  ansible.builtin.apt:
+    upgrade: safe
+  register: common_apt_upgrade
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+  until: common_apt_upgrade is succeeded
+
+- name: Tools the node needs (sqlite3 only to show that Secrets are encrypted at rest in k3s' datastore)
+  ansible.builtin.apt:
+    name: [unattended-upgrades, sqlite3]
+    state: present
+  register: common_apt_tools
+  retries: "{{ download_retries }}"
+  delay: "{{ download_delay }}"
+  until: common_apt_tools is succeeded
+
+- name: Security updates every day, never an automatic reboot (a reboot is a decision; kubelet drains pods first)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    mode: "0644"
+    content: |
+      // Managed by Ansible (infra/ansible/roles/common)
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      Unattended-Upgrade::Automatic-Reboot "false";
+
+- name: "SSH: keys only, no root, few attempts, only the ubuntu user"
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-seatlock.conf
+    mode: "0644"
+    content: |
+      # Managed by Ansible (infra/ansible/roles/common)
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      MaxAuthTries 3
+      X11Forwarding no
+      AllowUsers ubuntu
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload sshd
+
+- name: Kernel settings for many pods (inotify watches for kubelet, containerd and the JVMs' file watchers)
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-seatlock.conf
+    reload: true
+  loop:
+    - {name: fs.inotify.max_user_instances, value: "512"}
+    - {name: fs.inotify.max_user_watches, value: "524288"}
