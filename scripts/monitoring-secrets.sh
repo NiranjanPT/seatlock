@@ -5,6 +5,11 @@
 #   monitoring/grafana-admin         admin-user, admin-password   Grafana's only login (anonymous + sign-up are off).
 #                                                                 Generated once; never overwritten (rotate: delete it,
 #                                                                 re-run, restart Grafana).
+#   monitoring/grafana-metrics       username, password           Basic auth on Grafana's own /metrics (it is behind
+#                                                                 the public Ingress; without it the exact version
+#                                                                 and user counts were readable, P15 F21). Prometheus
+#                                                                 scrapes with it (ServiceMonitor basicAuth).
+#                                                                 Generated once; never overwritten.
 #   monitoring/alertmanager-slack    token                        The Slack app's bot token (xoxb-), posting to
 #                                    (or webhook_url)             #seatlock-alerts through chat.postMessage. Checked
 #                                                                 BEFORE it is stored (see below).
@@ -59,6 +64,13 @@ if secret_exists "$MON_NS" grafana-admin; then
     echo "  secret/grafana-admin exists in $MON_NS (kept)"
 else
     printf 'admin-user=admin\nadmin-password=%s\n' "$(random_password)" | apply_secret "$MON_NS" grafana-admin
+fi
+
+# ---- Grafana's /metrics: basic auth, generated once (Grafana and Prometheus' ServiceMonitor read the same Secret)
+if secret_exists "$MON_NS" grafana-metrics; then
+    echo "  secret/grafana-metrics exists in $MON_NS (kept)"
+else
+    printf 'username=prometheus\npassword=%s\n' "$(random_password)" | apply_secret "$MON_NS" grafana-metrics
 fi
 
 # ---- postgres-exporter: the read-only role's password, in the Secret and in PostgreSQL
