@@ -110,8 +110,10 @@ DEVTOOLS := $(COMPOSE) -f devtools/docker-compose.yml
 devtools/.env:
 	@echo "devtools/.env is missing: copy devtools/.env.example and fill it in (scripts/ci-bootstrap.md)" >&2; exit 1
 
-devtools-up: devtools/.env ## Build the Jenkins image if needed, start Jenkins, SonarQube, Nexus and wait until healthy
+devtools-up: devtools/.env ## Build the Jenkins image if needed, start Jenkins, SonarQube, Nexus, wait until healthy, check names
 	$(DEVTOOLS) up -d --build --wait
+	scripts/devtools-network-check.sh --fix
+	@scripts/sonar-webhook-check.sh
 
 devtools-down: ## Stop and remove the dev-tool containers (every volume is kept; never -v)
 	$(DEVTOOLS) down

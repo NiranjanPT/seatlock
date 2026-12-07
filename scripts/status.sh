@@ -49,6 +49,8 @@ scripts/run-local.sh status
 echo
 echo "Dev tools (devtools/docker-compose.yml)"
 show DEVTOOLS_COMPOSE "${DEVTOOLS[@]}"
+# Service names on the network (P16: lost once after a network recreate; make devtools-up repairs them)
+printf '  %s\n' "$(scripts/devtools-network-check.sh)"
 echo
 echo "Kubernetes (minikube, ArgoCD: make k8s-status)"
 scripts/k8s-status.sh --brief
