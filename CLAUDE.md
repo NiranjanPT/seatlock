@@ -122,12 +122,15 @@ container memory modest.
   **Never hard-code or commit secrets.** JWT secret via `JWT_SECRET`.
 - Every request gets a correlation ID (`X-Correlation-Id`) propagated through gateway, services and Kafka headers; log it.
 - Actuator: expose `health`, `info`, `prometheus`; liveness/readiness probes enabled.
-- Custom metrics: `seatlock_seat_holds_active`, `seatlock_bookings_total{status}`.
+- Custom metrics: `seatlock_seat_holds_active`, `seatlock_bookings_total{status}` (+ P15: outbox oldest-event age,
+  `seatlock_gateway_rate_limit_total{policy,outcome}`; latency histograms with 9 shared SLO buckets,
+  `common/.../seatlock-metrics.yml`). Labels only from closed sets: never user/seat/hold/request ids.
 - Write tests with every feature. `./mvnw verify` must pass before every commit.
 - Commit in small steps with Conventional Commits (`feat(booking): ...`).
 
 ## CI/CD facts (used by Jenkinsfile / Helm / Terraform)
-- Dev tools as code in `devtools/` (compose project `seatlock-devtools`, network `seatlock-devtools`; `make devtools-up`;
+- Dev tools as code in `devtools/` (compose project `seatlock-devtools`, network `seatlock-devtools` pinned to 172.20.0.0/16 =
+  SonarQube's webhook allow-list, checked by `scripts/sonar-webhook-check.sh` in `make status` (P15 F14); `make devtools-up`;
   one-time secrets: `scripts/ci-bootstrap.md`). Jenkins and Nexus reuse the volumes of the old `~/devops-tools` setup.
 - Jenkins `seatlock/jenkins:2.580.3` (127.0.0.1:8090, plugins pinned in `devtools/jenkins/plugins.txt`, JCasC in
   `devtools/jenkins/casc/casc.yaml`, 1 executor) → multibranch jobs `seatlock` and `seatlock-gitops` (scan every 2 min,
@@ -160,15 +163,24 @@ container memory modest.
   `chore(dev): seatlock <sha>`, push, 3 attempts) → post: reports, summary, Slack (with the gitops commit). Then stage
   **Prod approval** (main, `agent none`, 15 min, approver `niranjan03`; approved/rejected/timed out are recorded, the
   build stays green). P16: push the same tags to ECR; "approved" bumps `values-aws.yaml`.
-- Kubernetes (P14): local **minikube** v1.39.0, K8s v1.37.0, containerd, 4 CPU / 6 GB, addons ingress (ingress-nginx
-  v1.15.1, HSTS off in the addon) + metrics-server; node IP 192.168.49.2 in /etc/hosts for `seatlock.local`,
-  `s3.`, `argocd.`, `mail.`. `make k8s-up | k8s-secrets | k8s-tls | k8s-push-minio | argocd-up | k8s-status | k8s-down`.
+- Kubernetes (P14): local **minikube** v1.39.0, K8s v1.37.0, containerd, 4 CPU / 7 GB (raised live with `docker update`
+  in P15), addons ingress (ingress-nginx v1.15.1, HSTS off in the addon) + metrics-server; node IP 192.168.49.2 in
+  /etc/hosts for `seatlock.local`, `s3.`, `argocd.`, `mail.`, `grafana.`. `make k8s-up | k8s-secrets | k8s-tls | k8s-push-minio | argocd-up | k8s-status | k8s-down`.
   ArgoCD chart 10.20.4 (v3.6.4, pinned in `seatlock-gitops/bootstrap/argocd/versions.env`) in `argocd`, with an HPA
   health override (no metrics yet = Progressing). Namespace `seatlock-dev`; Secrets `seatlock-{jwt,db,s3,admin,
   registry,tls}`. Infra in the chart (`infra.enabled`): PostgreSQL, Redis, Kafka (topics by the services), MinIO
-  (`nexus:8092/seatlock/minio:2025-10-15`, bucket by a PostSync hook), Mailpit. kube-prometheus-stack (release
-  `monitoring`) comes in P15; the chart's ServiceMonitor is off until then. AWS: k3s on EC2 (default) and optional EKS,
+  (`nexus:8092/seatlock/minio:2025-10-15`, bucket by a PostSync hook), Mailpit. AWS: k3s on EC2 (default) and optional EKS,
   both via Terraform.
+- Monitoring (P15): namespace `monitoring`, ArgoCD apps `monitoring` (kube-prometheus-stack 94.5.0, release `monitoring`),
+  `loki` (21.6.6, grafana-community, monolithic, 48 h) and `alloy` (1.16.0, non-root, tails logs via the API), charts
+  pinned in `seatlock-gitops/argocd/apps/`, values in `monitoring/`. The seatlock chart ships ServiceMonitors (apps +
+  postgres/redis/kafka exporters, `infra.exporters`), PrometheusRule `seatlock` (23 alerts, `runbook_url` →
+  `docs/runbooks.md`, promtool tests in `tests/rules/`) and 6 dashboards (`charts/seatlock/dashboards/*.json`).
+  Grafana https://grafana.seatlock.local (no anonymous/sign-up; /metrics basic auth); Prometheus/Alertmanager: no
+  Ingress. Alertmanager → Slack **#seatlock-alerts** (bot token, FIRING + RESOLVED). Secrets by
+  `make monitoring-secrets`: `grafana-admin`, `grafana-metrics`, `alertmanager-slack` (monitoring), `seatlock-db-monitor`
+  (read-only role `seatlock_monitor`). Drills: `make drill-redis|drill-service|drill-dlt` (pause ArgoCD self-heal with a
+  trap that always resumes; `make argocd-pause/argocd-resume`). ArgoCD controller limit 1 Gi (F22). No tracing yet.
 
 ## How to work in this repo
 - Before large changes, outline a short plan, then implement.

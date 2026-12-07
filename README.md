@@ -518,8 +518,8 @@ Jenkins (main) ─push images─► Nexus ◄─pull (nexus:8092)─┐
 ```bash
 sudo apt install mkcert libnss3-tools && mkcert -install      # you: local CA into the system store and Chrome
 make devtools-up                                               # Nexus must run: the cluster pulls from it
-make k8s-up                                                    # minikube v1.37.0, 4 CPU, 6 GB, ingress + metrics-server
-echo "$(minikube ip) seatlock.local s3.seatlock.local argocd.seatlock.local mail.seatlock.local" | sudo tee -a /etc/hosts   # you
+make k8s-up                                                    # minikube v1.37.0, 4 CPU, 7 GB, ingress + metrics-server
+echo "$(minikube ip) seatlock.local s3.seatlock.local argocd.seatlock.local mail.seatlock.local grafana.seatlock.local" | sudo tee -a /etc/hosts   # you
 make k8s-secrets      # you type the seatlock-pull password; the rest comes from .env (never in git)
 make k8s-tls          # mkcert certificate -> Secret seatlock-tls
 make k8s-push-minio   # you type the seatlock-ci password; pushes seatlock/minio only if Nexus lacks it
@@ -549,8 +549,9 @@ make k8s-status       # minikube, ArgoCD sync/health, pods, image tag, HPA, Nexu
   not enforce them) and on for k3s.
 - **Secrets** are Kubernetes Secrets created from `.env` by `make k8s-secrets`: base64, not encrypted at rest on
   minikube. External Secrets (AWS Secrets Manager) replaces them in P17.
-- **Memory:** the cluster (all pods) needs about 4-4.5 GiB of its 6 GiB cap; Nexus must run for pulls. Stop SonarQube
-  when no pipeline runs.
+- **Memory:** the cluster (all pods, monitoring included) needs about 5-5.5 GiB of its 7 GiB cap; Nexus must run for
+  pulls. Stop SonarQube when no pipeline runs, and stop the cluster (`make k8s-down`) before a pipeline run on a 16 GB
+  host.
 - `make k8s-down` stops the cluster and keeps everything; deleting it is a deliberate `minikube delete`.
 
 Design, the verification and its numbers: [docs/progress/P14.md](docs/progress/P14.md),
@@ -560,6 +561,48 @@ Design, the verification and its numbers: [docs/progress/P14.md](docs/progress/P
 
 *TODO (P16): k3s on EC2 with Terraform and Ansible, images from ECR, `values-aws.yaml`.*
 
-## Monitoring
+## Observability (Prometheus, Grafana, Alertmanager → Slack, Loki)
 
-*TODO: Prometheus, Grafana dashboards, alerting, Loki logs.*
+Everything is deployed by ArgoCD from [seatlock-gitops](https://github.com/NiranjanPT/seatlock-gitops): the
+platform (kube-prometheus-stack, Loki, Alloy: `argocd/apps/`, values in `monitoring/`) and SeatLock's own part in the
+app's chart (ServiceMonitors, 23 alert rules, six dashboards as JSON).
+
+```
+5 services /actuator/prometheus ─┐
+postgres/redis/kafka exporters ──┼─► Prometheus ─► alert rules ─► Alertmanager ─► Slack #seatlock-alerts (FIRING + RESOLVED)
+kubelet, kube-state-metrics ─────┘        └──────────────► Grafana ◄── Loki ◄── Alloy ◄── pod logs (JSON, correlationId)
+```
+
+**One-time setup**, after the Kubernetes setup above:
+```bash
+make k8s-tls             # adds grafana.seatlock.local to the certificate (and the monitoring namespace)
+make monitoring-secrets  # Grafana admin + /metrics auth (generated), the postgres-exporter's read-only role, and the
+                         # Slack bot token for #seatlock-alerts (you paste it; it is tested with one message first)
+# then ArgoCD syncs argocd/apps/{monitoring,loki,alloy}.yaml from git
+make monitoring-status   # apps, pods, Prometheus targets up/down, alerts firing, Slack counters, Loki
+```
+
+| URL | What |
+|---|---|
+| https://grafana.seatlock.local | Grafana, folder **SeatLock**: Overview (RED), Booking business, JVM, Kafka & outbox, Infrastructure, Logs by correlationId. Login `admin`, password: `kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' \| base64 -d` |
+| `kubectl -n monitoring port-forward svc/prometheus-operated 9090` | Prometheus (no Ingress on purpose: it has no login) |
+| `kubectl -n monitoring port-forward svc/alertmanager-operated 9093` | Alertmanager: active alerts, silences |
+
+- **Metrics:** RED per service (p95 from nine shared histogram buckets, `common/src/main/resources/seatlock-metrics.yml`),
+  JVM/USE, and business metrics: holds, 409 conflicts, bookings by status, checkout p95, outbox oldest-event age,
+  dead letters, consumer lag, rate-limit decisions (including requests let through while Redis was down). Labels
+  only from closed sets: no user, seat or request ids.
+- **Alerts:** each with a severity and a runbook in [docs/runbooks.md](docs/runbooks.md); unit-tested with
+  `promtool test rules` in the seatlock-gitops pipeline.
+- **Logs:** paste the "Ref" from an error toast (the `X-Correlation-Id`) into the Logs dashboard: every line of that
+  request from the gateway, booking, the outbox and notification, in time order.
+- **Alert drills** prove an alert end to end (fire → Slack → recover → resolved → Slack). Each one pauses ArgoCD
+  self-heal and always resumes it: `make drill-redis`, `make drill-service S=catalog-service`, `make drill-dlt`.
+  `make argocd-pause REASON=... / argocd-resume` for a manual maintenance window; `make status` shows a red line
+  while it is paused.
+- **Sized for the 7 GiB node:** the monitoring namespace uses ~950 MiB (one replica each, Prometheus 2 days,
+  Loki 48 h). No tracing yet (it doesn't fit the memory budget); correlationId + Loki covers "what happened to this
+  request".
+
+Design, the verification (all targets, the drills with timestamps, memory) and the findings:
+[docs/progress/P15.md](docs/progress/P15.md), [docs/interview-notes.md](docs/interview-notes.md#p15--observability-metrics-dashboards-alerts-logs).

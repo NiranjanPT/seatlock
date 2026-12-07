@@ -2643,3 +2643,168 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 - **P16:** Traefik equivalents of the ingress annotations and an HSTS decision; ECR pull access from the instance
   role and "approved" → bump `values-aws.yaml`; the NetworkPolicy proof on k3s; encryption at rest.
 - **P17:** External Secrets instead of `k8s-secrets.sh`, same Secret names.
+
+## P15 – Observability: metrics, dashboards, alerts, logs
+
+### Why, for interviews
+
+**The stack, and why each piece**
+- **kube-prometheus-stack** (Prometheus Operator, Prometheus, Alertmanager, Grafana, kube-state-metrics,
+  node-exporter), **Loki** for logs, **Alloy** to ship them (Promtail is deprecated). Every piece is an ArgoCD app with
+  its chart version pinned and its values in `seatlock-gitops/monitoring/`: monitoring is deployed exactly like the
+  app, by commit.
+- SeatLock's own monitoring config lives in **the app's chart**, next to the code it observes: two ServiceMonitors
+  (the five services' `/actuator/prometheus`, the three exporters), one PrometheusRule (23 alerts) and six dashboards
+  as JSON → ConfigMaps that Grafana's sidecar loads. A team that changes a metric changes its alert in the same repo.
+- Exporters for what doesn't speak Prometheus: PostgreSQL (as a read-only `pg_monitor` role, never the owner),
+  Redis (its own Deployment, so `redis_up=0` is reported while Redis is down) and Kafka (consumer lag from the
+  broker's side, visible even while the consumer is down).
+
+**Metrics design: RED for services, USE for resources, business metrics for the domain**
+- **RED** per service: rate and errors from `http_server_requests_seconds_count`, duration as **p95 from histogram
+  buckets**. Without buckets a Micrometer timer exports only count/sum/max: an average, never a percentile. I added
+  **nine fixed SLO buckets** (25 ms … 10 s) in one shared file for every service: not Micrometer's ~70 default
+  buckets, and each bucket is a threshold I would actually report on. Server-side histograms, unlike client-side
+  percentiles, aggregate across replicas.
+- **USE** for resources: JVM heap/GC/threads, Hikari's waiting threads, container memory against its limit, Redis
+  memory against maxmemory, the host disk.
+- **Business:** holds created / 409 conflicts / expired, bookings by status, checkout p95 per outcome, outbox age,
+  dead letters, WebSocket sessions, rate-limit decisions. Three were new in P15: the latency buckets, the outbox's
+  **oldest pending age** (a count can't tell "busy" from "stuck"; an age can), and
+  `seatlock_gateway_rate_limit_total{policy, outcome=allowed|rejected|fail_open}`. Before it, "Redis is down, so
+  login brute-force limiting is OFF" (fail-open) was counted nowhere.
+- **Cardinality rule:** labels only from closed sets (status, outcome, policy, topic, route template). Never a user,
+  seat, show or hold id, and never the raw URL path: `uri` is the route template (`/api/v1/shows/{showId}/holds`).
+  Result: 8.2k series for all of SeatLock, 45k for the whole cluster, about 1,000 samples/s, and 35 MB of TSDB after
+  the full verification run.
+
+**Alert design: symptoms, a runbook for each, and tests**
+- 23 alerts in four groups: availability (service down or missing, Redis down, breaker not closed, rate limiter
+  failing open), RED (5xx ratio, p95 per service and per gateway route, checkout p95), messaging (outbox age, dead
+  letters, consumer lag, refunds) and Kubernetes (restarts, OOMKilled, HPA at max or blind, disk, PVC).
+- Each has `severity` (critical = users affected now, warning = within the hour), a summary and description with the
+  numbers, and a **`runbook_url`** to `docs/runbooks.md#<alert>`: meaning, first commands, causes, fix, when it
+  resolves. The Slack message links to it.
+- Thought-through details:
+  - `for:` durations so one bad scrape doesn't page;
+  - a **minimum-traffic guard** on the 5xx ratio (1 error of 1 request is 100 %);
+  - `absent()` for "the service has no target at all", because `up == 0` can't fire when the target disappears;
+  - the breaker alert is **"not closed for 1 min"**: while Redis is down the breaker cycles open → half-open (10 s) →
+    open, and an alert on `state="open"` would keep resetting its timer;
+  - inhibitions: critical silences warning, and RedisDown silences RateLimiterFailOpen. RedisDown deliberately does
+    **not** silence the breaker alerts, which say which services run on their fallback.
+- **Alerts are code, so they get unit tests:** `promtool test rules` feeds synthetic series and asserts the exact
+  firing labels and Slack text, plus the quiet cases (low traffic, a closed breaker, an old OOM kill). CI also runs
+  `promtool check rules` and `amtool check-config`, with Prometheus and Alertmanager at the versions the chart
+  deploys. The operator's validating webhook is switched off (cert Jobs + caBundle drift fight ArgoCD); CI validates
+  instead.
+
+**The alert that could never fire (F16): why drills matter**
+- HostDiskLow selected `node_filesystem_avail_bytes{mountpoint="/"}`. The promtool test passed, because I fed it
+  invented series with that label. On minikube the node's root is overlayfs, which node-exporter doesn't report: no
+  series, no alert, ever, and nothing looked wrong. I found it by looking at what node-exporter really emitted
+  (7 bind mounts of the same disk, none of them `/`). Fixed to one series per real device, with a test that uses the
+  **real** label set.
+- Lesson: a test proves the logic, not the input. So every alert I could trigger safely was proven **live**.
+
+**The drills: proof, not hope**
+- A maintenance mode first: ArgoCD's self-heal would scale Redis back within a second, so `make argocd-pause`
+  switches self-heal off (root app first, because it manages the dev app) and leaves a reason annotation, and
+  `make status` prints a red PAUSED line. Each drill script installs a trap on EXIT/ERR/INT/TERM that always restores
+  the component and resumes self-heal. Resume re-applies the root app, explicitly removes the annotations (a
+  three-way merge would keep them) and fails on any out-of-sync resource.
+- Results:
+  - **Redis → 0:** RedisDown and RedisCircuitBreakerOpen fired in about 2 min and resolved 1 min after Redis came
+    back. The new metric counted **104 requests that went through with no rate-limit check** during the outage.
+  - **catalog → 0:** SeatlockServiceMissing fired after its 2-minute `for:` and resolved 15 s after the pod was back.
+  - **Mailpit → 0, then a booking:** the two emails failed every retry, went to the `.DLT` topics, and
+    NotificationDeadLetters fired, then resolved when they left its 10-minute window.
+  - Every step was measured, not eyeballed: Prometheus' alert state and Alertmanager's own Slack counters (16 sent,
+    0 failed).
+
+**Logs: correlationId across services, without exploding Loki**
+- The services already log one JSON object per line with `correlationId` (gateway → services → Kafka header →
+  notification's MDC). Alloy parses it. Loki indexes **labels only**, so labels are the few bounded dimensions
+  (namespace, app, container, pod, level), and `correlationId`/`logger` are **structured metadata**: stored with the
+  line, filterable (`| correlationId="…"`), never in the index. One stream per request id would kill Loki.
+- In the verification, one browser checkout's id showed, in order: booking (checkout started, payment approved,
+  booking confirmed), the gateway's access log, then notification's "Sent CONFIRMED email", across Kafka. A Grafana
+  dashboard takes the id the app's error toast shows as "Ref".
+- Alloy reads logs through the Kubernetes API, not `/var/log/pods`: the kubelet writes those files root-only, so the
+  usual DaemonSet needs root and a hostPath. Mine runs non-root, read-only, with no capabilities, as one Deployment,
+  and RBAC limited to `pods/log` in two namespaces. The chart's default ClusterRole could read **every Secret in the
+  cluster**.
+
+**Security found by looking (F21)**
+- Grafana serves its own `/metrics` on the UI port, so through the public Ingress anyone could read
+  `grafana_build_info{version="13.3.2"}`: a CVE shopping list. Now basic auth from a Secret, and Prometheus scrapes
+  with the same Secret. Proven: 401 without credentials, 401 with wrong ones, 200 with the right ones, still 22/22
+  targets.
+- Prometheus and Alertmanager have no Ingress at all (they have no authentication); port-forward only. Grafana: login
+  only from a Secret; anonymous access, sign-up and org creation off (sign-up answers 401); secure cookie.
+
+**Memory and the OOMKills, stated honestly (F15, F22)**
+- Budget: a 7 GiB minikube node (raised live from 6 with `docker update`, no recreate) that already ran SeatLock
+  (~3.7 GiB). One replica each, Prometheus 2 days / 1.5 GB, Loki 48 h without its memcached caches, gateway or
+  canary, Alloy as one small Deployment, the control-plane and API-server scrapes off with reasons. Measured: the
+  monitoring namespace uses **~950 MiB**, the node 5.1 GiB, and its own OOM count stayed **0**.
+- But two containers were OOMKilled on the way. **Grafana's sidecars** (96 Mi limit): steady at 20 Mi, but their
+  first LIST of every dashboard ConfigMap in the cluster peaked far higher (fixed: 256 Mi). The **ArgoCD
+  application controller** (P14's 512 Mi): 6 kills while diffing kube-prometheus-stack's huge CRDs (server-side
+  apply), fixed with 1 Gi; it peaked at 342 MiB in a forced re-sync of everything. The lesson: limits sized for
+  steady state fail at startup and on big diffs. Measure the peaks, not the averages.
+- The host: SonarQube stopped while monitoring ran (CI builds only), MemAvailable never below 2.1 GB, and disk was
+  the tightest resource (8.4 GB free at the low point, against an 8 GB stop rule).
+
+**Why no tracing (yet)**
+- The P15 brief didn't ask for it, and it didn't fit the budget: Tempo plus an OpenTelemetry agent in five JVMs is
+  ~0.5–0.8 GiB more on a node with ~1.9 GiB free. correlationId plus Loki answers "what happened to this request,
+  across services" (logs, not timings per hop). The next step is Micrometer Tracing → OTLP → Tempo, with the trace
+  id in the logs and exemplars on the latency histograms.
+
+**Smaller findings that make good stories**
+- **F14:** a quality gate "hung" for 10 min, build ABORTED. SonarQube had refused the webhook to Jenkins: its
+  allow-list said 172.21/16, while recreating the devtools network had given it 172.20/16. Fixed by pinning the
+  subnet in compose and a check in `make status` that compares the two.
+- **F17:** node-exporter crash-looped after my fix. The chart already passes the flag I added, and node-exporter
+  refuses a repeated flag. PodRestarting and TargetDown fired: the monitoring caught its own misconfiguration.
+- **F18:** kafka-exporter reports `-1` for partitions the group never committed on: a sentinel, not lag. The
+  dashboard showed "lag −4", and worse, `sum by topic` would hide real lag (101 + (−1) + (−1) = 99, below the
+  threshold). `clamp_min(…, 0)`, with a test that uses the sentinel.
+- **F19/F20/F23:** count only alerts that page (`info` goes to the null receiver); show 0 % instead of "No data" when
+  there are no 5xx (`or 0 * total`).
+
+### Likely questions (short model answers)
+1. **"How do you choose what to alert on?"** Symptoms users feel (errors, latency, a service gone, emails not sent)
+   and a few causes that need action before users feel them (outbox age, consumer lag, disk, OOM). Every alert needs
+   an owner action, so every alert has a runbook. If I can't write the runbook, it's a dashboard panel, not an
+   alert. Info-level signals never page.
+2. **"How do you know an alert works?"** Three layers. `promtool test rules` proves the expression and the message
+   (firing and quiet). CI checks syntax and the Alertmanager config. And live drills prove the real input exists: my
+   disk alert passed its unit test and still could never fire, because the label it selected doesn't exist on
+   minikube. Only looking at real data showed that.
+3. **"What is cardinality and how did you control it?"** Every unique label combination is a time series held in
+   memory. User ids or raw paths as labels make series grow with traffic until Prometheus dies. I allow only
+   closed-set labels and route templates, use fixed 9-bucket histograms instead of ~70, and keep request ids out of
+   metrics and out of Loki's index (structured metadata). 8.2k series for the whole app.
+4. **"Walk me through finding one failed request."** The user sees an error toast with a Ref (the correlationId).
+   In Grafana's Logs dashboard I paste it and get every line from every service in time order: the gateway's access
+   log with the route and status, booking's saga steps, the outbox relay, the email, because the id travels in HTTP
+   headers, the MDC, the outbox row and the Kafka header. The RED dashboard says how many requests were like it.
+5. **"Why p95 from histograms and not averages or client-side percentiles?"** Averages hide the slow tail users
+   remember. Client-side percentiles can't be added up across replicas (the p95 of two p95s isn't a p95); histogram
+   buckets can, and `histogram_quantile` computes the percentile in Prometheus. The cost is a few series per bucket,
+   so I chose nine buckets at the thresholds that matter.
+
+### Gotchas
+- **Prometheus 3 range selectors are left-open:** a sample exactly at the window's start isn't in it (`(t-10m, t]`).
+  One rule test failed until I moved its eval time.
+- **`increase()` extrapolates** to the window's edges: one event can show as 1.05. I format counts with
+  `printf "%.0f"` in alert text.
+- **POSIX `sh` ignores `set -e` in functions called from an `&&` list:** `render && check` let a failing `helm
+  template` pass. Plain sequential calls fixed it.
+- **The pinned schema set has no schema for the CustomResourceDefinition kind itself** (its schema is recursive):
+  kubeconform skips it explicitly, with the reason in the script.
+- **`pkill -f pattern` matches the shell running it** when the pattern is on its own command line.
+- **Grafana renders only the panels in view:** a headless screenshot needs a viewport tall enough for the whole
+  dashboard, not scrolling.
