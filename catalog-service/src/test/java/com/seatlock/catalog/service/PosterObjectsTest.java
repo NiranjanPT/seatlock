@@ -61,6 +61,28 @@ class PosterObjectsTest {
     }
 
     @Test
+    void anObjectMadeForARolledBackChangeIsDeleted() {
+        TransactionSynchronizationManager.initSynchronization();
+
+        objects.deleteAfterRollback("movies/1/copy.png");
+        TransactionSynchronizationManager.getSynchronizations()
+                .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+
+        verify(s3).deleteObject(anyDeleteRequest());
+    }
+
+    @Test
+    void anObjectMadeForACommittedChangeStays() {
+        TransactionSynchronizationManager.initSynchronization();
+
+        objects.deleteAfterRollback("movies/1/copy.png");
+        TransactionSynchronizationManager.getSynchronizations()
+                .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_COMMITTED));
+
+        verify(s3, never()).deleteObject(anyDeleteRequest());
+    }
+
+    @Test
     void withoutATransactionTheDeleteIsImmediate() {
         objects.deleteAfterCommit("movies/1/old.png");
 

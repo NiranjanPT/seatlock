@@ -78,12 +78,22 @@ class PosterUploadIT extends AbstractIntegrationTest {
 
         PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
         assertThat(upload.method()).isEqualTo("PUT");
-        assertThat(upload.key()).startsWith("movies/" + movie.id() + "/").endsWith(".png");
+        // Unconfirmed uploads have their own prefix, which the bucket's lifecycle rule expires
+        assertThat(upload.key()).startsWith("uploads/" + movie.id() + "/").endsWith(".png");
         assertThat(upload.headers()).containsEntry("Content-Type", "image/png");
         assertThat(upload.uploadUrl()).contains("X-Amz-Signature=");
         assertThat(put(upload, "image/png", PNG)).isEqualTo(200);
 
         String posterUrl = posterUrlOf(movie.id(), upload.key());
+        confirm(movie.id(), upload.key())
+                .expectStatus().isOk()
+                .expectBody().jsonPath("$.posterUrl").isEqualTo(posterUrl);
+        // Confirmed = copied to movies/ (same name), and the upload is gone
+        assertThat(s3.headObject(r -> r.bucket("posters").key(posterKeyOf(upload.key()))).contentType())
+                .isEqualTo("image/png");
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(upload.key())))
+                .isInstanceOf(NoSuchKeyException.class);
+        // A retried confirm (e.g. the response was lost) gets the same answer, although the upload is gone now
         confirm(movie.id(), upload.key())
                 .expectStatus().isOk()
                 .expectBody().jsonPath("$.posterUrl").isEqualTo(posterUrl);
@@ -118,8 +128,9 @@ class PosterUploadIT extends AbstractIntegrationTest {
                 .expectBody().jsonPath("$.posterUrl").isEqualTo(posterUrlOf(movie.id(), second.key()));
         assertThat(posterUrlOf(movie.id(), second.key())).isNotEqualTo(posterUrlOf(movie.id(), first.key()));
 
-        assertThat(s3.headObject(r -> r.bucket("posters").key(second.key())).contentType()).isEqualTo("image/webp");
-        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(first.key())))
+        assertThat(s3.headObject(r -> r.bucket("posters").key(posterKeyOf(second.key()))).contentType())
+                .isEqualTo("image/webp");
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(posterKeyOf(first.key()))))
                 .isInstanceOf(NoSuchKeyException.class);
     }
 
@@ -140,7 +151,7 @@ class PosterUploadIT extends AbstractIntegrationTest {
         client.get().uri("/api/v1/movies/{id}", movie.id()).exchange()
                 .expectBody().jsonPath("$.posterUrl").isEmpty();
         client.get().uri("/api/v1/movies/{id}/poster", movie.id()).exchange().expectStatus().isNotFound();
-        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(upload.key())))
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(posterKeyOf(upload.key()))))
                 .isInstanceOf(NoSuchKeyException.class);
         // Nothing left to remove
         client.delete().uri("/api/v1/movies/{id}/poster", movie.id())
@@ -171,8 +182,21 @@ class PosterUploadIT extends AbstractIntegrationTest {
                 .exchange()
                 .expectStatus().isNoContent();
 
-        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(upload.key())))
+        assertThatThrownBy(() -> s3.headObject(r -> r.bucket("posters").key(posterKeyOf(upload.key()))))
                 .isInstanceOf(NoSuchKeyException.class);
+    }
+
+    @Test
+    void aConfirmedPosterKeyCannotBeConfirmedAgainAsAnUpload() throws Exception {
+        MovieResponse movie = createMovie();
+        PosterUploadResponse upload = uploadUrl(movie.id(), "image/png");
+        put(upload, "image/png", PNG);
+        confirm(movie.id(), upload.key()).expectStatus().isOk();
+
+        // Only uploads/ keys are accepted: a final key (or anything else) is not an upload of this movie
+        confirm(movie.id(), posterKeyOf(upload.key()))
+                .expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.detail").value(d -> assertThat((String) d).contains("does not belong"));
     }
 
     @Test
@@ -239,6 +263,12 @@ class PosterUploadIT extends AbstractIntegrationTest {
                 .body(new PosterUploadRequest("image/png"))
                 .exchange()
                 .expectStatus().isForbidden();
+    }
+
+    /** uploads/<movie>/<name> -> movies/<movie>/<name>: where a confirmed poster lives */
+    private static String posterKeyOf(String uploadKey) {
+        assertThat(uploadKey).startsWith("uploads/");
+        return "movies/" + uploadKey.substring("uploads/".length());
     }
 
     /** {@code /api/v1/movies/<id>/poster?v=<uuid of the key>} */

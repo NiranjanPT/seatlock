@@ -28,14 +28,20 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequ
  *
  * <ol>
  *   <li><b>Upload URL:</b> the admin asks for a URL for one content type; we presign a {@code PUT} to a fresh key
- *       {@code movies/{movieId}/{uuid}.{ext}}. The signature covers the Content-Type, so the upload must use it.</li>
+ *       {@code uploads/{movieId}/{uuid}.{ext}}. The signature covers the Content-Type, so the upload must use it.</li>
  *   <li><b>Confirm:</b> a presigned PUT cannot limit the size or prove the upload happened, so the admin confirms the
  *       key and we {@code HEAD} the object: it must exist, belong to this movie, be an allowed type and not exceed the
- *       size limit. Only then does the movie point at it; the previous poster is deleted after the commit
- *       ({@link PosterObjects}).</li>
+ *       size limit. Only then is it copied (server-side, no bytes through this service) to its final key
+ *       {@code movies/{movieId}/{uuid}.{ext}} and the movie points at that; the upload and the previous poster are
+ *       deleted after the commit ({@link PosterObjects}).</li>
  *   <li><b>Download:</b> {@code GET /api/v1/movies/{id}/poster} redirects to a short-lived presigned GET. The bucket
  *       stays private, and cached movie JSON holds only that stable API path, never an expiring URL.</li>
  * </ol>
+ *
+ * <p><b>Why two prefixes:</b> an upload that is never confirmed (the admin closed the tab, the confirm was rejected and
+ * its delete failed) is garbage nothing references. Everything under {@code uploads/} is by definition unconfirmed, so
+ * a bucket lifecycle rule can expire that prefix after a day (Terraform, {@code infra/terraform}), while confirmed
+ * posters under {@code movies/} are never touched by it.
  */
 @Service
 public class PosterService {
@@ -71,7 +77,7 @@ public class PosterService {
         if (extension == null) {
             throw invalid("Unsupported poster type '" + contentType + "'; use one of " + ALLOWED_TYPES.keySet() + ".");
         }
-        String key = keyPrefix(movieId) + UUID.randomUUID() + "." + extension;
+        String key = uploadPrefix(movieId) + UUID.randomUUID() + "." + extension;
 
         PresignedPutObjectRequest presigned = presigner.presignPutObject(request -> request
                 .signatureDuration(properties.uploadUrlTtl())
@@ -87,8 +93,12 @@ public class PosterService {
             @CacheEvict(cacheNames = {CacheNames.MOVIES, CacheNames.SHOW}, allEntries = true)})
     public MovieResponse confirm(UUID movieId, String key) {
         Movie movie = movies.find(movieId);
-        if (!key.startsWith(keyPrefix(movieId)) || key.contains("..")) {
+        if (!key.startsWith(uploadPrefix(movieId)) || key.contains("..")) {
             throw invalid("The key does not belong to movie " + movieId + ".");
+        }
+        String posterKey = posterPrefix(movieId) + key.substring(uploadPrefix(movieId).length());
+        if (posterKey.equals(movie.getPosterKey())) {
+            return mapper.toResponse(movie); // confirmed already (a retried request): same answer, nothing to do
         }
         HeadObjectResponse head = head(key);
         if (!ALLOWED_TYPES.containsKey(String.valueOf(head.contentType()).toLowerCase(Locale.ROOT))) {
@@ -100,9 +110,16 @@ public class PosterService {
             throw invalid("The poster is larger than " + properties.maxPosterSize().toKilobytes() + " KB.");
         }
 
+        s3.copyObject(request -> request
+                .sourceBucket(properties.bucket()).sourceKey(key)
+                .destinationBucket(properties.bucket()).destinationKey(posterKey));
+        // If this transaction rolls back, no row points at the copy: remove it (the upload stays for a retry)
+        objects.deleteAfterRollback(posterKey);
+        objects.deleteAfterCommit(key);
+
         String previous = movie.getPosterKey();
-        movie.setPosterKey(key);
-        if (previous != null && !previous.equals(key)) {
+        movie.setPosterKey(posterKey);
+        if (previous != null) {
             // Only once the movie points at the new key for good: on a rollback the old poster must still exist
             objects.deleteAfterCommit(previous);
         }
@@ -165,7 +182,13 @@ public class PosterService {
         }
     }
 
-    private static String keyPrefix(UUID movieId) {
+    /** Where the browser uploads: unconfirmed until {@link #confirm}, expired by the bucket's lifecycle rule. */
+    static String uploadPrefix(UUID movieId) {
+        return "uploads/" + movieId + "/";
+    }
+
+    /** Where confirmed posters live. */
+    static String posterPrefix(UUID movieId) {
         return "movies/" + movieId + "/";
     }
 

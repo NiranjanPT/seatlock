@@ -25,6 +25,41 @@ class StorageConfigTest {
                 Duration.ofMinutes(10), Duration.ofMinutes(15), DataSize.ofMegabytes(5));
     }
 
+    /** Real S3 as on AWS: a regional bucket, virtual-hosted style, no endpoint override */
+    private static StorageProperties awsProperties(String publicEndpoint) {
+        return new StorageProperties("", publicEndpoint, "seatlock-posters-969788248493", "ap-southeast-2", false,
+                "key", "secret", Duration.ofMinutes(10), Duration.ofMinutes(15), DataSize.ofMegabytes(5));
+    }
+
+    private URL presignedPut(StorageProperties properties) {
+        try (S3Presigner presigner = config.s3Presigner(properties)) {
+            return presigner.presignPutObject(request -> request
+                    .signatureDuration(Duration.ofMinutes(1))
+                    .putObjectRequest(put -> put.bucket(properties.bucket()).key("uploads/1/a.png")
+                            .contentType("image/png")))
+                    .url();
+        }
+    }
+
+    @Test
+    void onRealS3WithoutAnOverrideTheUrlIsTheBucketsOwnVirtualHost() {
+        URL url = presignedPut(awsProperties(""));
+
+        // The host the browser must be allowed to reach (CSP connect-src, bucket CORS): exactly the bucket's host
+        assertThat(url.getHost()).isEqualTo("seatlock-posters-969788248493.s3.ap-southeast-2.amazonaws.com");
+        assertThat(url.getPath()).isEqualTo("/uploads/1/a.png");
+        assertThat(url.getQuery()).containsPattern("X-Amz-SignedHeaders=[^&]*host");
+    }
+
+    @Test
+    void givingTheBucketHostAsAnOverrideWouldDoubleTheBucketName() {
+        // Why the chart passes catalog NO public endpoint on real S3 (P16 F9): with virtual-hosted style the SDK puts
+        // the bucket in front of whatever host it is given, so the bucket's own host becomes <bucket>.<bucket>.s3...
+        URL url = presignedPut(awsProperties("https://seatlock-posters-969788248493.s3.ap-southeast-2.amazonaws.com"));
+
+        assertThat(url.getHost()).startsWith("seatlock-posters-969788248493.seatlock-posters-969788248493.");
+    }
+
     private URL presignedGet(StorageProperties properties) {
         try (S3Presigner presigner = config.s3Presigner(properties)) {
             return presigner.presignGetObject(request -> request

@@ -48,6 +48,24 @@ public class PosterObjects {
         });
     }
 
+    /**
+     * Deletes the object if the current transaction rolls back: an object created for a row change that did not happen
+     * (the confirmed poster's copy) would otherwise be referenced by nothing. Nothing happens without a transaction.
+     */
+    public void deleteAfterRollback(String key) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    deleteNow(key);
+                }
+            }
+        });
+    }
+
     /** Deletes the object now, e.g. a just-uploaded object that nothing references because it was rejected. */
     public void deleteNow(String key) {
         try {
