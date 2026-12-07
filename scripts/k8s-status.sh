@@ -21,6 +21,7 @@ if [[ "$host_state" != "Running/Running" ]]; then
     line "disk" "${free_gb} GB free on /${disk_note}"
     exit 0
 fi
+"$(dirname "$0")/argocd-maintenance.sh" state --banner
 line "minikube" "running, $(minikube -p "$PROFILE" ip), Kubernetes $(kubectl version -o json 2>/dev/null | jq -r .serverVersion.gitVersion)"
 line "node" "$(kubectl top node --no-headers 2>/dev/null | awk '{print "CPU " $2 " (" $3 "), memory " $4 " (" $5 ")"}' || echo 'metrics not ready yet')"
 if docker inspect -f '{{json .NetworkSettings.Networks}}' "$NEXUS_CONTAINER" 2>/dev/null | grep -q "\"${PROFILE}\""; then

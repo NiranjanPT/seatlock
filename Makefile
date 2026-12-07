@@ -16,10 +16,11 @@ VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<ve
 
 .PHONY: help infra-up infra-down infra-ps build test run stop status smoke fe-install fe-dev fe-lint fe-test fe-build \
         images app-guard app-up app-down app-logs app-ps devtools-up devtools-down devtools-status \
-        k8s-up k8s-down k8s-secrets k8s-tls k8s-push-minio argocd-up k8s-status
+        k8s-up k8s-down k8s-secrets k8s-tls k8s-push-minio argocd-up k8s-status \
+        monitoring-secrets monitoring-status argocd-pause argocd-resume drill-redis drill-service drill-dlt
 
 help: ## List the available targets
-	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 # Create the local, git-ignored .env from the template the first time only (never overwrites your edits)
 .env:
@@ -120,7 +121,7 @@ devtools-status: ## Show the dev-tool containers and their health
 #      Order on a new cluster: k8s-up, k8s-secrets, k8s-tls, k8s-push-minio, argocd-up. After that, git deploys:
 #      every green main build bumps the image tag in seatlock-gitops and ArgoCD rolls it out.
 
-k8s-up: ## Start minikube (4 CPU, 6 GB, K8s v1.37.0, ingress + metrics-server), attach Nexus, check the pull path
+k8s-up: ## Start minikube (4 CPU, 7 GB, K8s v1.37.0, ingress + metrics-server), attach Nexus, check the pull path
 	scripts/k8s-up.sh
 
 k8s-down: ## Stop minikube (keeps the cluster and its data; deleting it is a deliberate manual step)
@@ -129,7 +130,7 @@ k8s-down: ## Stop minikube (keeps the cluster and its data; deleting it is a del
 k8s-secrets: .env ## Create/update the app Secrets in seatlock-dev from .env (+ the seatlock-pull password prompt)
 	scripts/k8s-secrets.sh
 
-k8s-tls: ## mkcert certificate for seatlock.local, s3., argocd., mail. -> Secret seatlock-tls (seatlock-dev, argocd)
+k8s-tls: ## mkcert certificate for seatlock.local, s3., argocd., mail., grafana. -> Secret seatlock-tls (3 namespaces)
 	scripts/k8s-tls.sh
 
 k8s-push-minio: ## Push seatlock/minio:2025-10-15 to Nexus if it is not there yet (seatlock-ci password prompt)
@@ -140,3 +141,29 @@ argocd-up: ## Install/upgrade ArgoCD (pinned in seatlock-gitops) and apply the a
 
 k8s-status: ## minikube, ArgoCD sync/health, pods, image tag, HPA, Nexus attachment, free disk
 	@scripts/k8s-status.sh
+
+# ---- Monitoring (P15: kube-prometheus-stack, Loki, Alloy from seatlock-gitops argocd/apps/{monitoring,loki,alloy}.yaml).
+#      Before the first sync: monitoring-secrets (and k8s-tls for grafana.seatlock.local). The drills pause ArgoCD
+#      self-heal, take one component down, prove the alert fires and resolves in Slack, and always resume (trap).
+
+monitoring-secrets: ## Grafana admin, Alertmanager's Slack token (checked first) and the postgres-exporter role (prompts)
+	scripts/monitoring-secrets.sh
+
+monitoring-status: ## Monitoring apps, pods, Prometheus targets, firing alerts, Slack counters, Loki, Grafana URL
+	@scripts/monitoring-status.sh
+
+argocd-pause: ## Pause ArgoCD self-heal for seatlock-dev (REASON="..." required); make status shows it in red
+	@[ -n "$(REASON)" ] || { echo 'usage: make argocd-pause REASON="why"'; exit 2; }
+	scripts/argocd-maintenance.sh pause "$(REASON)"
+
+argocd-resume: ## Resume ArgoCD self-heal: root.yaml re-applied, every app Synced + Healthy, no drift
+	scripts/argocd-maintenance.sh resume
+
+drill-redis: ## Alert drill: Redis to 0 -> RedisDown + RedisCircuitBreakerOpen -> Slack -> back -> resolved
+	scripts/drills/redis-down.sh
+
+drill-service: ## Alert drill: a service to 0 (S=catalog-service) -> SeatlockServiceMissing -> Slack -> resolved
+	scripts/drills/service-down.sh
+
+drill-dlt: ## Alert drill: Mailpit to 0 + smoke.sh -> dead letters -> NotificationDeadLetters -> Slack -> resolved
+	scripts/drills/dlt.sh

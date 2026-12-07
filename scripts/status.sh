@@ -5,9 +5,15 @@
 #   3. the local JVMs started by `make run` (scripts/run-local.sh)
 #   4. the dev tools (devtools/docker-compose.yml: Jenkins, SonarQube, Nexus) with their health
 #   5. Kubernetes (minikube, ArgoCD, the seatlock-dev pods; scripts/k8s-status.sh)
+#   6. Monitoring (kube-prometheus-stack, Loki, Alloy; scripts/monitoring-status.sh)
+# A red line comes first while ArgoCD self-heal is paused for a drill (scripts/argocd-maintenance.sh).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+if [[ "$(minikube status --format '{{.APIServer}}' 2>/dev/null)" == Running ]]; then
+  scripts/argocd-maintenance.sh state --banner
+fi
 
 COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.app.yml)
 DEVTOOLS_COMPOSE=(docker compose -f devtools/docker-compose.yml)
@@ -46,3 +52,6 @@ show DEVTOOLS_COMPOSE "${DEVTOOLS[@]}"
 echo
 echo "Kubernetes (minikube, ArgoCD: make k8s-status)"
 scripts/k8s-status.sh --brief
+echo
+echo "Monitoring (Prometheus, Alertmanager, Grafana, Loki: make monitoring-status)"
+scripts/monitoring-status.sh --brief
