@@ -138,6 +138,13 @@ networks:
   # A fixed name: the pipeline's agent containers join it (--network seatlock-devtools) to reach nexus:8081
   default:
     name: seatlock-devtools
+    # Pinned (P15 F14): SonarQube allows its webhook to Jenkins only to this subnet
+    # (sonar.validateWebhooks.allowedAddresses, set by devtools/sonar/provision.sh). An unpinned network got another
+    # subnet when it was recreated, the webhook was refused and every quality gate timed out (build #14 ABORTED).
+    # scripts/sonar-webhook-check.sh (in make status / k8s-status) warns if the two ever differ again.
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
 
 volumes:
   # From the earlier ~/devops-tools setup: reused as is, never created or removed by this file

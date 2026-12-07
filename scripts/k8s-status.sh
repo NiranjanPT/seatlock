@@ -24,6 +24,7 @@ fi
 "$(dirname "$0")/argocd-maintenance.sh" state --banner
 line "minikube" "running, $(minikube -p "$PROFILE" ip), Kubernetes $(kubectl version -o json 2>/dev/null | jq -r .serverVersion.gitVersion)"
 line "node" "$(kubectl top node --no-headers 2>/dev/null | awk '{print "CPU " $2 " (" $3 "), memory " $4 " (" $5 ")"}' || echo 'metrics not ready yet')"
+line "sonar webhook" "$("$(dirname "$0")/sonar-webhook-check.sh" | sed 's/^sonar webhook: //')"
 if docker inspect -f '{{json .NetworkSettings.Networks}}' "$NEXUS_CONTAINER" 2>/dev/null | grep -q "\"${PROFILE}\""; then
     line "registry" "Nexus attached to the ${PROFILE} network (nexus:8092)"
 else

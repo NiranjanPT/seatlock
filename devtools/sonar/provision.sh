@@ -248,6 +248,9 @@ else
     || die "could not set $KEY_ALLOWED"
   echo "  $KEY_ALLOWED: '${current}' -> $subnet"
 fi
+# Read back from the database, as `make status` does (scripts/sonar-webhook-check.sh): proves the value Jenkins'
+# quality gate depends on is really stored
+"$ROOT/scripts/sonar-webhook-check.sh" | sed 's/^/  /' || die "the webhook allow-list does not match the network after setting it"
 
 # The webhook: created once with a new secret. An existing one (matched by URL or by name, any case) is left alone,
 # secret included, unless --rotate; if only its name or URL is off, it is repaired with the secret you type in.
