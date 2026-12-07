@@ -195,6 +195,34 @@ class OutboxRelayIT extends AbstractIntegrationTest {
         }
     }
 
+    /**
+     * The age gauge reports the OLDEST unpublished event. Read inside the transaction that wrote the events: that
+     * connection sees its own uncommitted rows while the scheduled relay (every 100 ms here) cannot, so the test is
+     * deterministic; the rollback leaves nothing behind.
+     */
+    @Test
+    void oldestPendingAgeIsTheAgeOfTheOldestUnsentEvent() {
+        transaction.executeWithoutResult(status -> {
+            outbox.add(UUID.randomUUID(), UUID.randomUUID(), BookingTopics.CANCELLED, "CANCELLED", "{}",
+                    "outbox-age", Instant.now().minusSeconds(10));
+            outbox.add(UUID.randomUUID(), UUID.randomUUID(), BookingTopics.CANCELLED, "CANCELLED", "{}",
+                    "outbox-age", Instant.now().minusSeconds(120));
+
+            assertThat(outbox.oldestUnsentAgeSeconds()).isBetween(119.0, 180.0);
+            status.setRollbackOnly();
+        });
+    }
+
+    @Test
+    void oldestPendingAgeIsZeroWhenEverythingIsPublished() {
+        transaction.executeWithoutResult(status -> {
+            jdbc.sql("UPDATE outbox_events SET sent_at = now() WHERE sent_at IS NULL").update();
+
+            assertThat(outbox.oldestUnsentAgeSeconds()).isZero();
+            status.setRollbackOnly();
+        });
+    }
+
     @Test
     void outboxMetricsArePublished() {
         client.get().uri("/actuator/prometheus")
@@ -203,6 +231,7 @@ class OutboxRelayIT extends AbstractIntegrationTest {
                 .expectBody(String.class)
                 .value(text -> assertThat(text)
                         .contains("seatlock_outbox_pending")
+                        .contains("seatlock_outbox_oldest_pending_age_seconds{application=\"booking-service\"}")
                         .contains("seatlock_outbox_published_total{application=\"booking-service\","
                                 + "topic=\"booking.confirmed\"}")
                         .contains("seatlock_outbox_publish_failures_total"));

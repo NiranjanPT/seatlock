@@ -90,6 +90,20 @@ public class OutboxRepository {
         return jdbc.sql("SELECT count(*) FROM outbox_events WHERE sent_at IS NULL").query(Long.class).single();
     }
 
+    /**
+     * For the outbox-age gauge: seconds since the oldest unpublished event was written, 0 when there is none. The count
+     * alone cannot tell "busy" (many fresh events, draining) from "stuck" (one event that never leaves); the age can,
+     * so it is what the OutboxBacklogOld alert watches. The database's own clock on both sides of the subtraction,
+     * floored at 0 (an event stamped by a JVM clock slightly ahead must not show a negative age). min(created_at) is
+     * served by the partial index ix_outbox_unsent (created_at, id) WHERE sent_at IS NULL.
+     */
+    public double oldestUnsentAgeSeconds() {
+        return jdbc.sql("""
+                SELECT GREATEST(0, COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0))
+                FROM outbox_events WHERE sent_at IS NULL""")
+                .query(Double.class).single();
+    }
+
     /** Housekeeping: published events are only kept for a while (for debugging and replays). */
     @Transactional
     public int deleteSentBefore(Instant before) {
