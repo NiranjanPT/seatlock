@@ -413,7 +413,11 @@ class CheckoutApiIT extends AbstractIntegrationTest {
                         .contains("seatlock_bookings_total{application=\"booking-service\",status=\"failed\"}")
                         .contains("seatlock_bookings_total{application=\"booking-service\",status=\"cancelled\"}")
                         .contains("seatlock_refunds_pending")
-                        .contains("seatlock_checkout_duration_seconds_count"));
+                        .contains("seatlock_checkout_duration_seconds_count")
+                        // Buckets (seatlock-metrics.yml) for the checkout p95 panel and the CheckoutSlow alert; present
+                        // from startup like the counter, so the panel never shows "no data"
+                        .containsPattern("seatlock_checkout_duration_seconds_bucket\\{(?=[^}]*outcome=\"confirmed\")"
+                                + "(?=[^}]*le=\"2.5\")[^}]*}"));
     }
 
     static void await(CountDownLatch latch) {

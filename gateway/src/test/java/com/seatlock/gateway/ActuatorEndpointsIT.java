@@ -44,7 +44,15 @@ class ActuatorEndpointsIT extends AbstractGatewayIT {
                 .expectStatus().isOk()
                 .expectBody(String.class).value(body -> assertThat(body)
                         .contains("application=\"gateway\"")
-                        .containsPattern("spring_cloud_gateway_requests_seconds_count\\{.*routeId=\"catalog\""));
+                        .containsPattern("spring_cloud_gateway_requests_seconds_count\\{.*routeId=\"catalog\"")
+                        // p95 per route needs buckets (seatlock-metrics.yml): our 9 SLO buckets, not the default ~70
+                        .containsPattern(routeBucket("0.25")).containsPattern(routeBucket("\\+Inf") + "[1-9]")
+                        .doesNotContainPattern(routeBucket("0.001")));
+    }
+
+    private static String routeBucket(String le) {
+        return "spring_cloud_gateway_requests_seconds_bucket\\{(?=[^}]*routeId=\"catalog\")(?=[^}]*le=\"" + le
+                + "\")[^}]*} ";
     }
 
     /**

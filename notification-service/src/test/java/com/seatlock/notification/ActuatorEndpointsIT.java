@@ -66,6 +66,27 @@ class ActuatorEndpointsIT extends AbstractIntegrationTest {
                 .contains("seatlock_notifications_duplicates_total");
     }
 
+    /**
+     * p95 dashboards and alerts need buckets: the shared seatlock-metrics.yml gives http.server.requests exactly our 9
+     * SLO buckets (+Inf), not Micrometer's ~70 default ones.
+     */
+    @Test
+    void httpServerRequestsHaveTheSharedLatencyBuckets() throws Exception {
+        assertThat(get("/actuator/health").statusCode()).isEqualTo(200);
+
+        String body = get("/actuator/prometheus").body();
+
+        assertThat(body).containsPattern(bucket("0.025")).containsPattern(bucket("0.25"))
+                .containsPattern(bucket("10.0")).containsPattern(bucket("\\+Inf") + "[1-9]")
+                // A default histogram would start at 1 ms
+                .doesNotContainPattern(bucket("0.001"));
+    }
+
+    private static String bucket(String le) {
+        return "http_server_requests_seconds_bucket\\{(?=[^}]*uri=\"/actuator/health\")(?=[^}]*le=\"" + le + "\")"
+                + "[^}]*} ";
+    }
+
     private HttpResponse<String> get(String path) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET().build();
         return http.send(request, HttpResponse.BodyHandlers.ofString());

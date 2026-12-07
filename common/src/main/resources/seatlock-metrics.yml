@@ -1,0 +1,22 @@
+# Latency histograms shared by every service (imported next to the logging file in each application.yml).
+#
+# Without buckets a Micrometer Timer only exports _count, _sum and _max: Prometheus can compute an average but no
+# percentile. With buckets, p95 per service is
+#   histogram_quantile(0.95, sum by (application, le) (rate(http_server_requests_seconds_bucket[5m])))
+# and, unlike client-side percentiles, it can be aggregated across replicas.
+#
+# Fixed SLO buckets instead of `percentiles-histogram: true`: Micrometer's default histogram has ~70 buckets per
+# series; these 9 (+Inf) cover our range (a fast GET is ~10 ms, a checkout with the mock payment ~1-2 s, the
+# gateway's read timeout is 10 s) and each one is a threshold we would actually alert or report on.
+# Cardinality: ~10 bucket series x the existing (uri, method, status, outcome) combinations. uri is the route
+# template (/api/v1/shows/{showId}/holds), never the raw path, so ids never become label values.
+management:
+  metrics:
+    distribution:
+      slo:
+        # Every HTTP endpoint of a service (Spring MVC and WebFlux both record http.server.requests)
+        "[http.server.requests]": 25ms,50ms,100ms,250ms,500ms,1s,2500ms,5s,10s
+        # The gateway's per-route metric (routeId, httpStatusCode): latency including the backend
+        "[spring.cloud.gateway.requests]": 25ms,50ms,100ms,250ms,500ms,1s,2500ms,5s,10s
+        # booking-service's checkout saga, end to end (hold check, payment, confirm), per outcome
+        "[seatlock.checkout.duration]": 25ms,50ms,100ms,250ms,500ms,1s,2500ms,5s,10s

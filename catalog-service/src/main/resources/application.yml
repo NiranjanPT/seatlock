@@ -7,9 +7,12 @@ server:
 
 spring:
   config:
-    # Log format, shared by every service (files in the common module): plain text by default, LOG_FORMAT=json in
-    # containers. An unknown LOG_FORMAT fails startup.
-    import: classpath:seatlock-logging-${LOG_FORMAT:plain}.yml
+    # Shared by every service (files in the common module):
+    # - the log format: plain text by default, LOG_FORMAT=json in containers (an unknown LOG_FORMAT fails startup);
+    # - the latency histogram buckets that p95 dashboards and alerts are computed from.
+    import:
+      - classpath:seatlock-logging-${LOG_FORMAT:plain}.yml
+      - classpath:seatlock-metrics.yml
   application:
     name: catalog-service
   lifecycle:
