@@ -90,7 +90,10 @@ class RedisCircuitBreakerIT extends AbstractGatewayIT {
                 .expectBody(String.class).returnResult().getResponseBody();
         assertThat(metrics)
                 .containsPattern("resilience4j_circuitbreaker_state\\{[^}]*name=\"redis\"[^}]*state=\"open\"[^}]*} 1.0")
-                .containsPattern("resilience4j_circuitbreaker_not_permitted_calls_total\\{[^}]*name=\"redis\"");
+                .containsPattern("resilience4j_circuitbreaker_not_permitted_calls_total\\{[^}]*name=\"redis\"")
+                // The six logins above went through with no limit at all: counted, so RateLimiterFailOpen can alert
+                .containsPattern("seatlock_gateway_rate_limit_total\\{(?=[^}]*outcome=\"fail_open\")"
+                        + "(?=[^}]*policy=\"auth\")[^}]*} (?:[6-9]|[1-9][0-9]+)\\.0");
 
         unpauseRedis();
 

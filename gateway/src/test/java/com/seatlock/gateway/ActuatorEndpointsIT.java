@@ -73,7 +73,16 @@ class ActuatorEndpointsIT extends AbstractGatewayIT {
                 .expectBody(String.class).value(body -> assertThat(body)
                         .containsPattern(series("booking", "401"))
                         .containsPattern(series("auth", "429"))
-                        .containsPattern(series("auth", "413")));
+                        .containsPattern(series("auth", "413"))
+                        // The same 429s by bucket (RateLimitMetrics): the login burst ran the auth bucket dry
+                        .containsPattern(decisions("auth", "rejected") + "[1-9]")
+                        .containsPattern(decisions("auth", "allowed") + "[1-9]")
+                        .containsPattern(decisions("auth", "fail_open")));
+    }
+
+    private static String decisions(String policy, String outcome) {
+        return "seatlock_gateway_rate_limit_total\\{(?=[^}]*outcome=\"" + outcome + "\")(?=[^}]*policy=\"" + policy
+                + "\")[^}]*} ";
     }
 
     private static String series(String routeId, String status) {

@@ -49,9 +49,12 @@ public class RateLimiters {
     private final Map<RateLimitPolicy, RedisRateLimiter> limiters = new EnumMap<>(RateLimitPolicy.class);
     private final Map<RateLimitPolicy, Bucket> buckets;
     private final CircuitBreaker redisCircuitBreaker;
+    private final RateLimitMetrics metrics;
 
-    public RateLimiters(GatewayProperties properties, ApplicationContext context, CircuitBreaker redisCircuitBreaker) {
+    public RateLimiters(GatewayProperties properties, ApplicationContext context, CircuitBreaker redisCircuitBreaker,
+            RateLimitMetrics metrics) {
         this.redisCircuitBreaker = redisCircuitBreaker;
+        this.metrics = metrics;
         this.buckets = new EnumMap<>(properties.rateLimit());
         buckets.forEach((policy, bucket) -> {
             RedisRateLimiter limiter = new RedisRateLimiter(
@@ -72,7 +75,16 @@ public class RateLimiters {
                 .flatMap(RateLimiters::errorIfRedisFailed)
                 // Records the outcome and duration; while open, never subscribes upstream (Redis is not called)
                 .transformDeferred(CircuitBreakerOperator.of(redisCircuitBreaker))
-                .onErrorResume(RateLimiters::isRedisUnavailable, RateLimiters::failOpen);
+                .onErrorResume(RateLimiters::isRedisUnavailable, RateLimiters::failOpen)
+                .doOnNext(response -> metrics.record(policy, outcome(response)));
+    }
+
+    /** FAIL_OPEN is only ever returned by {@link #failOpen}, so the identity check says "allowed without a check". */
+    private static RateLimitMetrics.Outcome outcome(RateLimiter.Response response) {
+        if (response == FAIL_OPEN) {
+            return RateLimitMetrics.Outcome.FAIL_OPEN;
+        }
+        return response.isAllowed() ? RateLimitMetrics.Outcome.ALLOWED : RateLimitMetrics.Outcome.REJECTED;
     }
 
     public Bucket bucket(RateLimitPolicy policy) {
@@ -93,7 +105,8 @@ public class RateLimiters {
     /**
      * No log line here: RedisRateLimiter already logs each real failure at ERROR with its cause (a few, until the
      * breaker opens), the breaker logs its state changes, and skipped calls while it is open are counted as
-     * {@code not_permitted} in the metrics instead of flooding the log.
+     * {@code not_permitted} in the metrics instead of flooding the log. Each request let through this way is counted
+     * as {@code seatlock_gateway_rate_limit_total{outcome="fail_open"}} ({@link RateLimitMetrics}).
      */
     private static Mono<RateLimiter.Response> failOpen(Throwable error) {
         return Mono.just(FAIL_OPEN);
