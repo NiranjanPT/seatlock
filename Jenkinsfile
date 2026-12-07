@@ -19,7 +19,7 @@
 // Trigger: the multibranch job scans GitHub every 2 minutes (GitHub cannot reach this laptop: no webhook).
 // The library is pinned to a release tag, so a library change never reaches main unannounced: to upgrade, tag the
 // library (vX.Y.Z, its own job tests it) and bump the tag here in a commit; this build then proves the new version.
-@Library('seatlock-lib@v1.2.0') _
+@Library('seatlock-lib@v1.2.1') _
 
 pipeline {
     // No agent for the pipeline as a whole: the CI stage takes the executor, the approval waits without one
