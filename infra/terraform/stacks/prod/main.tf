@@ -15,12 +15,14 @@ module "network" {
 }
 
 module "node" {
-  source             = "../../modules/k3s-node"
-  name               = local.name
-  region             = var.region
-  vpc_id             = module.network.vpc_id
-  subnet_id          = module.network.public_subnet_id
-  operator_cidr      = "${var.my_ip}/32"
+  source    = "../../modules/k3s-node"
+  name      = local.name
+  region    = var.region
+  vpc_id    = module.network.vpc_id
+  subnet_id = module.network.public_subnet_id
+  # Strict: my_ip/32. On a mobile hotspot whose carrier rotates the address every few minutes: the carrier's block
+  # (operator_cidr, set by `make aws-hotspot`, cleared by `make aws-myip`)
+  operator_cidr      = var.operator_cidr != "" ? var.operator_cidr : "${var.my_ip}/32"
   public_web         = var.public_web
   ssh_public_key     = file(pathexpand(var.ssh_public_key_path))
   ami_id             = var.ami_id

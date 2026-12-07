@@ -18,7 +18,7 @@ VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<ve
         images app-guard app-up app-down app-logs app-ps devtools-up devtools-down devtools-status \
         k8s-up k8s-down k8s-secrets k8s-tls k8s-push-minio argocd-up k8s-status \
         monitoring-secrets monitoring-status argocd-pause argocd-resume drill-redis drill-service drill-dlt \
-        aws-plan aws-apply aws-up aws-start aws-stop aws-status aws-myip aws-demo-open aws-demo-close aws-ssh \
+        aws-plan aws-apply aws-up aws-start aws-stop aws-status aws-myip aws-hotspot aws-demo-open aws-demo-close aws-ssh \
         aws-kubeconfig aws-ansible aws-smoke aws-plan-destroy aws-destroy aws-destroy-all
 
 help: ## List the available targets
@@ -192,8 +192,11 @@ aws-stop: ## Stop the instance (EBS and Elastic IP kept, data kept); applies onl
 aws-status: ## State, host, your IP vs the allowed one, next auto-stop, ArgoCD, budget, credits left, drift
 	@scripts/aws.sh status
 
-aws-myip: ## Allow your CURRENT public IP (SSH, k3s API, HTTPS): run first in every session
+aws-myip: ## Allow only your CURRENT public IP (/32; SSH, k3s API, HTTPS): run first in every session
 	scripts/aws.sh myip
+
+aws-hotspot: ## On the Jio phone hotspot (IP rotates every few minutes): allow the carrier's block 152.56.0.0/14 instead
+	scripts/aws.sh hotspot
 
 aws-demo-open: ## Open HTTPS (443) to everyone for a demo (80 is always open: ACME + redirect only)
 	scripts/aws.sh demo-open

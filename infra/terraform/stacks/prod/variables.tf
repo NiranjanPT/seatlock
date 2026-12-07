@@ -17,6 +17,20 @@ variable "my_ip" {
   }
 }
 
+variable "operator_cidr" {
+  description = <<-EOT
+    Instead of my_ip/32: a range for SSH, the k3s API and HTTPS, for a mobile hotspot whose carrier rotates the public
+    IPv4 every few minutes (Reliance Jio: 152.56.0.0/14, RDAP). Written by `make aws-hotspot`, cleared by
+    `make aws-myip`. Empty = strict my_ip/32. Never wider than a /14.
+  EOT
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.operator_cidr == "" || (can(cidrhost(var.operator_cidr, 0)) && tonumber(split("/", var.operator_cidr)[1]) >= 14)
+    error_message = "operator_cidr must be empty or an IPv4 CIDR of /14 or narrower (never 0.0.0.0/0)."
+  }
+}
+
 variable "public_web" {
   description = "HTTPS open to everyone (demo). `make aws-demo-open` / `aws-demo-close`."
   type        = bool

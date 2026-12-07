@@ -7,7 +7,7 @@
 #   - start/stop/myip/demo apply a saved plan only if it changes exactly what they are meant to change;
 #   - steps that need the instance check that your current IP is the one the security group allows.
 #
-# Usage: scripts/aws.sh <plan|apply|up|start|stop|status|myip|demo-open|demo-close|ssh|kubeconfig|ansible|smoke|
+# Usage: scripts/aws.sh <plan|apply|up|start|stop|status|myip|hotspot|demo-open|demo-close|ssh|kubeconfig|ansible|smoke|
 #                        plan-destroy|destroy|destroy-all|inventory>
 set -euo pipefail
 
@@ -114,23 +114,26 @@ current_ip() {
     die "could not find your public IP (checkip.amazonaws.com)"
 }
 
-# What the security group really allows for SSH (not what a tfvars file says)
-sg_ip() {
+# What the security group really allows for SSH (not what a tfvars file says): a CIDR, e.g. 203.0.113.7/32
+sg_cidr() {
     local sg
     sg=$(tf_out security_group_id)
     [ -n "$sg" ] || return 0
     aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$sg" \
-        --query 'SecurityGroupRules[?FromPort==`22` && !IsEgress].CidrIpv4 | [0]' --output text | sed 's#/32##'
+        --query 'SecurityGroupRules[?FromPort==`22` && !IsEgress].CidrIpv4 | [0]' --output text
 }
+
+# Is IP $1 inside CIDR $2?
+ip_in() { python3 -I -c 'import ipaddress,sys; sys.exit(0 if ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(sys.argv[2]) else 1)' "$1" "$2"; }
 
 # F34: a changed IP (phone hotspot) gives hanging SSH and TLS timeouts; say what to do instead
 require_ip() {
     local mine allowed
     mine=$(current_ip)
-    allowed=$(sg_ip)
+    allowed=$(sg_cidr)
     [ -n "$allowed" ] || die "no security group yet: run make aws-up first"
-    [ "$mine" = "$allowed" ] ||
-        die "Your IP changed (the security group allows $allowed, you are $mine): run \`make aws-myip\` first"
+    ip_in "$mine" "$allowed" ||
+        die "Your IP changed (the security group allows $allowed, you are $mine): run \`make aws-myip\` first (or \`make aws-hotspot\` on the Jio hotspot)"
 }
 
 require_running() {
@@ -262,7 +265,7 @@ cmd_start() {
     guarded_apply '^module\.node\.aws_ec2_instance_state\.node$' "aws-start"
     aws ec2 wait instance-running --instance-ids "$(instance_id)"
     green "instance running: $(tf_out public_url)"
-    if [ "$(sg_ip)" != "$(current_ip)" ]; then
+    if ! ip_in "$(current_ip)" "$(sg_cidr)"; then
         yellow "Your IP is not the one the security group allows: run make aws-myip to reach the site"
     else
         wait_https
@@ -279,13 +282,33 @@ cmd_stop() {
     green "(~\$3.65/month); ECR images and S3 objects by the GB. Nothing per hour of compute."
 }
 
+write_operator_cidr() {
+    printf '# Written by scripts/aws.sh (make aws-hotspot / aws-myip). Never committed.\noperator_cidr = "%s"\n' "$1" \
+        > "$PROD/operator_cidr.auto.tfvars"
+}
+
+# Strict mode: only your current IP (/32)
 cmd_myip() {
     preflight
     sync_running
     local ip
     ip=$(current_ip)
     write_myip "$ip"
-    guarded_apply '^module\.node\.aws_vpc_security_group_ingress_rule\.(ssh|k3s_api|https)$' "aws-myip ($ip)"
+    write_operator_cidr ""
+    guarded_apply '^module\.node\.aws_vpc_security_group_ingress_rule\.(ssh|k3s_api|https)$' "aws-myip ($ip/32)"
+}
+
+# Hotspot mode: the carrier's block, because its CGNAT rotates the public IPv4 every few minutes (P16, 7 Dec)
+HOTSPOT_CIDR="${HOTSPOT_CIDR:-152.56.0.0/14}"
+cmd_hotspot() {
+    preflight
+    sync_running
+    local ip
+    ip=$(current_ip)
+    ip_in "$ip" "$HOTSPOT_CIDR" || die "your IP $ip is not in $HOTSPOT_CIDR: use make aws-myip (or HOTSPOT_CIDR=...)"
+    write_operator_cidr "$HOTSPOT_CIDR"
+    guarded_apply '^module\.node\.aws_vpc_security_group_ingress_rule\.(ssh|k3s_api|https)$' "aws-hotspot ($HOTSPOT_CIDR)"
+    yellow "SSH, the k3s API and HTTPS are open to $HOTSPOT_CIDR (your carrier). Back to strict: make aws-myip"
 }
 
 cmd_demo() {
@@ -326,18 +349,18 @@ cmd_status() {
         echo "Instance   $id  $(aws ec2 describe-instances --instance-ids "$id" \
             --query 'Reservations[0].Instances[0].[InstanceType,LaunchTime]' --output text)  state: $state"
         echo "Address    $ip  $url"
-        mine=$(current_ip); allowed=$(sg_ip)
-        if [ "$mine" = "$allowed" ]; then
-            echo "Your IP    $mine (allowed)"
+        mine=$(current_ip); allowed=$(sg_cidr)
+        if ip_in "$mine" "$allowed"; then
+            echo "Your IP    $mine (allowed: $allowed$( [ "${allowed#*/}" != 32 ] && echo ', hotspot mode: make aws-myip for strict'))"
         else
-            red "Your IP    $mine, but the security group allows $allowed: make aws-myip"
+            red "Your IP    $mine, but the security group allows $allowed: make aws-myip (or aws-hotspot)"
         fi
         echo "HTTPS      $(grep -q 'public_web *= *true' "$PROD/public_web.auto.tfvars" 2>/dev/null &&
             echo 'open to everyone (demo: make aws-demo-close)' || echo 'your IP only')"
         echo "Auto-stop  schedule: $(next_stop "$(terraform -chdir="$PROD" output -json auto_stop | jq -r .schedule)")"
         echo "           idle alarm: $(aws cloudwatch describe-alarms --alarm-names seatlock-idle-stop \
             --query 'MetricAlarms[0].[StateValue, Threshold]' --output text 2>/dev/null | awk '{print $1", CPU < "$2" % for 60 min"}')"
-        if [ "$state" = running ] && [ "$mine" = "$allowed" ] && [ -f "$KUBECONFIG_AWS" ]; then
+        if [ "$state" = running ] && ip_in "$mine" "$allowed" && [ -f "$KUBECONFIG_AWS" ]; then
             echo "ArgoCD:"
             KUBECONFIG="$KUBECONFIG_AWS" kubectl get applications -n argocd --request-timeout=10s \
                 -o custom-columns='  NAME:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status,REVISION:.status.sync.revision' \
@@ -453,6 +476,7 @@ case "${1:-}" in
     stop) cmd_stop ;;
     status) cmd_status ;;
     myip) cmd_myip ;;
+    hotspot) cmd_hotspot ;;
     demo-open) cmd_demo true ;;
     demo-close) cmd_demo false ;;
     ssh) shift; cmd_ssh "$@" ;;
