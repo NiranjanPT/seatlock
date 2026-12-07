@@ -48,8 +48,10 @@ if [[ -n "$targets" ]]; then
     if [[ "$BRIEF" != --brief ]]; then
         jq -r '.data.activeTargets[] | select(.health != "up") | "    DOWN \(.labels.job) \(.scrapeUrl): \(.lastError)"' <<<"$targets"
     fi
-    firing=$(raw "${PROM}/api/v1/alerts" | jq -r '[.data.alerts[] | select(.state == "firing") | .labels.alertname
-        | select(test("^(Watchdog|InfoInhibitor)$") | not)] | unique | join(", ")')
+    # Only alerts that page (warning/critical), as the overview dashboard counts them (P15 F19/F23): Watchdog and
+    # InfoInhibitor always fire, and info alerts are routed to "null", never to Slack
+    firing=$(raw "${PROM}/api/v1/alerts" | jq -r '[.data.alerts[] | select(.state == "firing")
+        | select((.labels.severity // "none") | test("^(info|none)$") | not) | .labels.alertname] | unique | join(", ")')
     line "alerts firing" "${firing:-none}"
 else
     line "prometheus" "not reachable"
