@@ -12,7 +12,5 @@ secrets-encryption: true
 # Pull seatlock/* from ECR with the instance profile: the kubelet asks this plugin for a short-lived token
 image-credential-provider-bin-dir: /var/lib/rancher/credentialprovider/bin
 image-credential-provider-config: /var/lib/rancher/credentialprovider/config.yaml
-kubelet-arg:
-  # `make aws-stop` shuts the OS down: the kubelet first stops the pods (PostgreSQL, Kafka) cleanly, within 60 s
-  - "shutdown-grace-period=60s"
-  - "shutdown-grace-period-critical-pods=15s"
+# Graceful node shutdown is set in a kubelet config drop-in (kubelet.conf.d/50-seatlock.conf), not here: Kubernetes
+# 1.37's kubelet no longer accepts it as a flag ("unknown flag: --shutdown-grace-period" made k3s exit, P16)
