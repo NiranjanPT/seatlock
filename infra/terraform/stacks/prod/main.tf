@@ -35,6 +35,7 @@ module "node" {
 module "auto_stop" {
   source             = "../../modules/auto-stop"
   enabled            = var.auto_stop_enabled
+  paused             = var.nightly_stop_paused
   name               = local.name
   region             = var.region
   account_id         = data.aws_caller_identity.current.account_id

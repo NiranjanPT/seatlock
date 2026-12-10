@@ -18,7 +18,7 @@ VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<ve
         images app-guard app-up app-down app-logs app-ps devtools-up devtools-down devtools-status \
         k8s-up k8s-down k8s-secrets k8s-tls k8s-push-minio argocd-up k8s-status \
         monitoring-secrets monitoring-status argocd-pause argocd-resume drill-redis drill-service drill-dlt \
-        aws-plan aws-apply aws-up aws-start aws-stop aws-status aws-myip aws-hotspot aws-demo-open aws-demo-close aws-ssh \
+        aws-plan aws-apply aws-up aws-start aws-stop aws-status aws-myip aws-hotspot aws-demo-open aws-demo-close aws-autostop-pause aws-autostop-resume aws-ssh \
         aws-kubeconfig aws-ansible aws-smoke aws-plan-destroy aws-destroy aws-destroy-all
 
 help: ## List the available targets
@@ -205,6 +205,12 @@ aws-demo-open: ## Open HTTPS (443) to everyone for a demo (80 is always open: AC
 
 aws-demo-close: ## Back to HTTPS from your IP only
 	scripts/aws.sh demo-close
+
+aws-autostop-pause: ## Skip the 01:30 IST nightly stop (a long session); only the schedule changes, the idle alarm stays
+	scripts/aws.sh autostop-pause
+
+aws-autostop-resume: ## Re-enable the 01:30 IST nightly stop (always before you leave)
+	scripts/aws.sh autostop-resume
 
 aws-ssh: ## SSH to the node (checks your IP first)
 	scripts/aws.sh ssh

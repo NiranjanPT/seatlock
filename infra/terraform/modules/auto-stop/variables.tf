@@ -3,6 +3,12 @@ variable "enabled" {
   type        = bool
 }
 
+variable "paused" {
+  description = "true = the nightly schedule exists but is DISABLED (make aws-autostop-pause); the idle alarm stays on"
+  type        = bool
+  default     = false
+}
+
 variable "name" {
   type = string
 }

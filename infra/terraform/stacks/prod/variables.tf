@@ -49,6 +49,12 @@ variable "auto_stop_enabled" {
   default     = true
 }
 
+variable "nightly_stop_paused" {
+  description = "Skip the nightly stop until resumed (nightly_stop.auto.tfvars, written by make aws-autostop-pause/-resume)"
+  type        = bool
+  default     = false
+}
+
 variable "idle_cpu_threshold" {
   description = "Idle alarm: average CPU % below this for 60 min stops the instance"
   type        = number

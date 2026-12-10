@@ -10,6 +10,8 @@ resource "aws_scheduler_schedule" "nightly_stop" {
   description                  = "Stops the SeatLock k3s instance every night (forgotten-instance safety net)"
   schedule_expression          = var.schedule_expression
   schedule_expression_timezone = var.schedule_timezone
+  # Paused = the schedule stays, it just does not fire (a long session past 01:30); the idle alarm keeps watching
+  state = var.paused ? "DISABLED" : "ENABLED"
 
   flexible_time_window {
     mode = "OFF"

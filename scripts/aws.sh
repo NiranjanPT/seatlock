@@ -7,7 +7,8 @@
 #   - start/stop/myip/demo apply a saved plan only if it changes exactly what they are meant to change;
 #   - steps that need the instance check that your current IP is the one the security group allows.
 #
-# Usage: scripts/aws.sh <plan|apply|up|start|stop|status|myip|hotspot|demo-open|demo-close|ssh|kubeconfig|ansible|smoke|
+# Usage: scripts/aws.sh <plan|apply|up|start|stop|status|myip|hotspot|demo-open|demo-close|autostop-pause|autostop-resume|
+#                        ssh|kubeconfig|ansible|smoke|
 #                        plan-destroy|destroy|destroy-all|inventory>
 set -euo pipefail
 
@@ -311,6 +312,18 @@ cmd_hotspot() {
     yellow "SSH, the k3s API and HTTPS are open to $HOTSPOT_CIDR (your carrier). Back to strict: make aws-myip"
 }
 
+# A session that runs past 01:30 IST: pause only the nightly schedule (state DISABLED, in place); the idle alarm stays.
+# Resume before you leave: make aws-status shows the schedule's state.
+cmd_autostop() {
+    local paused=$1
+    preflight
+    sync_running
+    printf '# Written by scripts/aws.sh (make aws-autostop-pause / aws-autostop-resume). Never committed.\nnightly_stop_paused = %s\n' \
+        "$paused" > "$PROD/nightly_stop.auto.tfvars"
+    guarded_apply '^module\.auto_stop\.aws_scheduler_schedule\.nightly_stop\[0\]$' "nightly stop paused = $paused"
+    [ "$paused" = false ] || yellow "The 01:30 IST stop will not fire until: make aws-autostop-resume (the idle alarm still works)"
+}
+
 cmd_demo() {
     local open=$1
     preflight
@@ -330,7 +343,11 @@ next_stop() {
         today=$(TZ="$tz" date +%Y-%m-%d)
         next=$(TZ="$tz" date -d "$today $h:$m" +%s)
         [ "$next" -gt "$(date +%s)" ] || next=$(TZ="$tz" date -d "$today $h:$m + 1 day" +%s)
-        echo "$state, next stop $(TZ="$tz" date -d "@$next" '+%a %d %b %H:%M %Z') ($expr $tz)"
+        if [ "$state" = DISABLED ]; then
+            echo "DISABLED: paused, no nightly stop (make aws-autostop-resume) ($expr $tz)"
+        else
+            echo "$state, next stop $(TZ="$tz" date -d "@$next" '+%a %d %b %H:%M %Z') ($expr $tz)"
+        fi
     else
         echo "$state, $expr $tz"
     fi
@@ -479,6 +496,8 @@ case "${1:-}" in
     hotspot) cmd_hotspot ;;
     demo-open) cmd_demo true ;;
     demo-close) cmd_demo false ;;
+    autostop-pause) cmd_autostop true ;;
+    autostop-resume) cmd_autostop false ;;
     ssh) shift; cmd_ssh "$@" ;;
     kubeconfig) cmd_kubeconfig ;;
     ansible) shift; cmd_ansible "$@" ;;
@@ -487,5 +506,5 @@ case "${1:-}" in
     destroy) cmd_destroy ;;
     destroy-all) cmd_destroy_all ;;
     inventory) preflight >/dev/null; write_inventory ;;
-    *) sed -n '2,13p' "$0"; exit 2 ;;
+    *) sed -n '2,12p' "$0"; exit 2 ;;
 esac
