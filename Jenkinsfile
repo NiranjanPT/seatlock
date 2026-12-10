@@ -19,7 +19,7 @@
 // Trigger: the multibranch job scans GitHub every 2 minutes (GitHub cannot reach this laptop: no webhook).
 // The library is pinned to a release tag, so a library change never reaches main unannounced: to upgrade, tag the
 // library (vX.Y.Z, its own job tests it) and bump the tag here in a commit; this build then proves the new version.
-@Library('seatlock-lib@v1.2.1') _
+@Library('seatlock-lib@v1.2.2') _
 
 pipeline {
     // No agent for the pipeline as a whole: the CI stage takes the executor, the approval waits without one
@@ -27,7 +27,9 @@ pipeline {
 
     options {
         timestamps()
-        timeout(time: 75, unit: 'MINUTES')
+        // 150 min for the whole run, the 15-min approval wait included: the ECR push alone took 41 min for one image
+        // over a phone hotspot (build #19); 75 min aborted it. A slow but healthy push must finish, a hung one still ends.
+        timeout(time: 150, unit: 'MINUTES')
         buildDiscarder(logRotator(numToKeepStr: '15', artifactNumToKeepStr: '5'))
         disableConcurrentBuilds()
     }
