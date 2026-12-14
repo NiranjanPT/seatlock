@@ -43,6 +43,10 @@ seatlock:
     access-token-ttl: 15m
     refresh-token-ttl: 7d
   auth:
+    refresh-token:
+      # A just-rotated refresh token is accepted ONCE more within this window (a reload racing its own refresh);
+      # a second reuse, or any reuse later, still revokes the whole session (TokenService). 0s = off, max 60s.
+      reuse-grace: ${REFRESH_REUSE_GRACE:10s}
     refresh-cookie:
       # Browser clients (X-Auth-Client: web) get the refresh token as an HttpOnly cookie (api/RefreshCookies).
       # Secure = only sent over HTTPS: false for plain http://localhost, true wherever the site is served over TLS.

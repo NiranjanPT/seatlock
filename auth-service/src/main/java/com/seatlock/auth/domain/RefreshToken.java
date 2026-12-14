@@ -52,6 +52,13 @@ public class RefreshToken {
     @Column(name = "revoked_reason", length = 20)
     private RevocationReason revokedReason;
 
+    /**
+     * When this rotated token used its one grace re-presentation (P16 F-J1); null = not used. Set only by the
+     * conditional UPDATE {@code RefreshTokenRepository.useReuseGrace}.
+     */
+    @Column(name = "reuse_grace_used_at")
+    private Instant reuseGraceUsedAt;
+
     /** For JPA only. */
     protected RefreshToken() {
     }
@@ -102,5 +109,9 @@ public class RefreshToken {
 
     public RevocationReason getRevokedReason() {
         return revokedReason;
+    }
+
+    public Instant getReuseGraceUsedAt() {
+        return reuseGraceUsedAt;
     }
 }

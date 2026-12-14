@@ -28,12 +28,17 @@ import java.util.concurrent.Future;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /** The register → login → me → refresh → logout flow over real HTTP against a real PostgreSQL. */
 class AuthFlowIT extends AbstractIntegrationTest {
+
+    private static final ParameterizedTypeReference<Map<String, Object>> JSON_OBJECT =
+            new ParameterizedTypeReference<>() {
+            };
 
     @Autowired
     private JwtService jwtService;
@@ -273,15 +278,55 @@ class AuthFlowIT extends AbstractIntegrationTest {
         }
 
         @Test
-        void reusingARotatedTokenRevokesTheWholeSession() {
+        void reusingARotatedTokenAfterTheGraceWindowRevokesTheWholeSession() {
             TokenResponse first = registerAndLogin(uniqueEmail());
             TokenResponse second = refresh(first.refreshToken());
+            rotatedSecondsAgo(first.refreshToken(), 11); // the 10 s reuse grace is over
 
             // An attacker replays the old token: rejected...
             expectRefreshRejected(first.refreshToken());
             // ...and the legitimate newer token is revoked too, so the stolen chain is dead
             expectRefreshRejected(second.refreshToken());
             assertThat(revokedReasons(first.refreshToken())).containsExactlyInAnyOrder("ROTATED", "REUSE");
+        }
+
+        /** P16 F-J1: a reload racing its own refresh sends the old token again within one round trip. */
+        @Test
+        void reusingARotatedTokenInsideTheGraceIsAcceptedOnceThenRevokesTheWholeSession() {
+            TokenResponse first = registerAndLogin(uniqueEmail());
+            TokenResponse second = refresh(first.refreshToken());
+            double reusesBefore = counter("seatlock.auth.refresh.reuse");
+            double gracesBefore = counter("seatlock.auth.refresh.grace");
+
+            // The same old token again, inside the window: accepted once, a fresh successor in the same family
+            TokenResponse third = refresh(first.refreshToken());
+            assertThat(third.refreshToken()).isNotIn(first.refreshToken(), second.refreshToken());
+            assertThat(familyOf(third.refreshToken())).isEqualTo(familyOf(first.refreshToken()));
+            assertThat(revokedReasons(first.refreshToken())).containsOnlyOnce("ROTATED").containsNull();
+            assertThat(counter("seatlock.auth.refresh.grace")).isEqualTo(gracesBefore + 1);
+            assertThat(counter("seatlock.auth.refresh.reuse")).isEqualTo(reusesBefore);
+
+            // A second reuse inside the window is reuse: the whole family dies, both successors included
+            expectRefreshRejected(first.refreshToken());
+            expectRefreshRejected(second.refreshToken());
+            expectRefreshRejected(third.refreshToken());
+            assertThat(revokedReasons(first.refreshToken())).containsExactlyInAnyOrder("ROTATED", "REUSE", "REUSE");
+            assertThat(counter("seatlock.auth.refresh.reuse")).isEqualTo(reusesBefore + 1);
+        }
+
+        @Test
+        void aRotatedTokenGetsNoGraceAfterLogout() {
+            TokenResponse first = registerAndLogin(uniqueEmail());
+            TokenResponse second = refresh(first.refreshToken());
+            client.post().uri("/api/v1/auth/logout")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new LogoutRequest(second.refreshToken()))
+                    .exchange()
+                    .expectStatus().isNoContent();
+
+            // Inside the window, but the session is over: the grace never revives a logged-out family
+            expectRefreshRejected(first.refreshToken());
+            assertThat(revokedReasons(first.refreshToken())).containsExactlyInAnyOrder("ROTATED", "LOGOUT");
         }
 
         @Test
@@ -310,34 +355,41 @@ class AuthFlowIT extends AbstractIntegrationTest {
                     .expectBody().jsonPath("$.type").isEqualTo("urn:seatlock:problem:invalid-refresh-token");
         }
 
+        /** Two refreshes with one token at the same moment (a reload): one rotation, one grace, both 200. */
         @Test
-        void concurrentRefreshesWithOneTokenHaveExactlyOneWinner() throws Exception {
+        void twoConcurrentRefreshesWithOneTokenBothSucceedInTheSameFamily() throws Exception {
             String refreshToken = registerAndLogin(uniqueEmail()).refreshToken();
-            int threads = 10;
-            CountDownLatch start = new CountDownLatch(1);
-            List<Callable<Integer>> calls = new ArrayList<>();
-            for (int i = 0; i < threads; i++) {
-                calls.add(() -> {
-                    start.await(); // release all requests at the same moment
-                    return client.post().uri("/api/v1/auth/refresh")
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new RefreshRequest(refreshToken))
-                            .exchange()
-                            .returnResult().getStatus().value();
-                });
-            }
 
-            List<Integer> statuses = new ArrayList<>();
-            try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
-                List<Future<Integer>> futures = calls.stream().map(pool::submit).toList();
-                start.countDown();
-                for (Future<Integer> future : futures) {
-                    statuses.add(future.get());
-                }
-            }
+            List<RefreshResult> results = refreshConcurrently(refreshToken, 2);
 
-            assertThat(statuses).containsOnly(200, 401);
-            assertThat(statuses).filteredOn(status -> status == 200).hasSize(1);
+            assertThat(results).extracting(RefreshResult::status).containsExactly(200, 200);
+            List<String> successors = results.stream().map(RefreshResult::refreshToken).toList();
+            assertThat(successors).doesNotHaveDuplicates().doesNotContain(refreshToken);
+            assertThat(successors).allSatisfy(t -> assertThat(familyOf(t)).isEqualTo(familyOf(refreshToken)));
+            // Exactly one rotation and one grace use on the presented token; nothing revoked for reuse
+            assertThat(revokedReasons(refreshToken)).containsOnlyOnce("ROTATED").doesNotContain("REUSE");
+            assertThat(jdbc.queryForObject("""
+                    select count(*) from refresh_tokens
+                    where token_hash = encode(sha256(?::bytea), 'hex') and reuse_grace_used_at is not null""",
+                    Integer.class, refreshToken)).isEqualTo(1);
+            refresh(successors.getFirst()); // the session lives on
+        }
+
+        /**
+         * Ten copies of one token at once is not a reload but a replay: exactly one rotation and one grace succeed,
+         * the third copy is reuse, and the whole family (both successors too) is revoked.
+         */
+        @Test
+        void tenConcurrentRefreshesWithOneTokenRevokeTheFamily() throws Exception {
+            String refreshToken = registerAndLogin(uniqueEmail()).refreshToken();
+
+            List<RefreshResult> results = refreshConcurrently(refreshToken, 10);
+
+            assertThat(results).extracting(RefreshResult::status).containsOnly(200, 401);
+            assertThat(results).filteredOn(r -> r.status() == 200).hasSize(2);
+            assertThat(revokedReasons(refreshToken)).doesNotContainNull().contains("REUSE");
+            results.stream().filter(r -> r.status() == 200)
+                    .forEach(r -> expectRefreshRejected(r.refreshToken()));
         }
     }
 
@@ -390,6 +442,56 @@ class AuthFlowIT extends AbstractIntegrationTest {
                     .exchange()
                     .expectStatus().isNoContent();
         }
+    }
+
+    private record RefreshResult(int status, String refreshToken) {
+    }
+
+    /** Sends {@code threads} refreshes with the same token, released at the same moment by a latch. */
+    private List<RefreshResult> refreshConcurrently(String refreshToken, int threads) throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        List<Callable<RefreshResult>> calls = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            calls.add(() -> {
+                start.await(); // release all requests at the same moment
+                var result = client.post().uri("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(new RefreshRequest(refreshToken))
+                        .exchange()
+                        .expectBody(JSON_OBJECT) // a TokenResponse on 200, a ProblemDetail on 401
+                        .returnResult();
+                int status = result.getStatus().value();
+                return new RefreshResult(status, status == 200 ? (String) result.getResponseBody().get("refreshToken")
+                        : null);
+            });
+        }
+        List<RefreshResult> results = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            List<Future<RefreshResult>> futures = calls.stream().map(pool::submit).toList();
+            start.countDown();
+            for (Future<RefreshResult> future : futures) {
+                results.add(future.get());
+            }
+        }
+        return results;
+    }
+
+    /** Moves the rotation of {@code refreshToken} into the past, as if it had happened {@code seconds} ago. */
+    private void rotatedSecondsAgo(String refreshToken, int seconds) {
+        assertThat(jdbc.update("""
+                update refresh_tokens set revoked_at = revoked_at - make_interval(secs => ?)
+                where token_hash = encode(sha256(?::bytea), 'hex') and revoked_reason = 'ROTATED'""",
+                seconds, refreshToken)).isEqualTo(1);
+    }
+
+    private UUID familyOf(String refreshToken) {
+        return jdbc.queryForObject(
+                "select family_id from refresh_tokens where token_hash = encode(sha256(?::bytea), 'hex')",
+                UUID.class, refreshToken);
+    }
+
+    private double counter(String name) {
+        return meters.get(name).counter().count();
     }
 
     private TokenResponse refresh(String refreshToken) {

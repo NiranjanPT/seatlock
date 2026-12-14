@@ -29,6 +29,35 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
     int revokeIfActive(@Param("id") UUID id, @Param("now") Instant now);
 
     /**
+     * The reuse grace (P16 F-J1) as one atomic compare-and-set: marks a <em>rotated</em> token's single grace use as
+     * spent, but only if
+     * <ul>
+     *   <li>it was rotated after {@code rotatedAfter} (inside the window),</li>
+     *   <li>its grace is still unused (at most once; a concurrent second request waits for this row lock and then
+     *       sees the grace taken),</li>
+     *   <li>its family still has an active token (a logged-out or reuse-revoked session is never revived).</li>
+     * </ul>
+     *
+     * @return 1 if this call took the grace, 0 otherwise
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            update RefreshToken t set t.reuseGraceUsedAt = :now
+            where t.id = :id
+              and t.revokedReason = com.seatlock.auth.domain.RevocationReason.ROTATED
+              and t.reuseGraceUsedAt is null
+              and t.revokedAt > :rotatedAfter
+              and exists (select s.id from RefreshToken s where s.familyId = t.familyId and s.revokedAt is null)""")
+    int useReuseGrace(@Param("id") UUID id, @Param("now") Instant now, @Param("rotatedAfter") Instant rotatedAfter);
+
+    /**
+     * Why a token is revoked, read straight from the database (not from the persistence context, which a bulk UPDATE
+     * by a concurrent request does not refresh). Empty while the token is active.
+     */
+    @Query("select t.revokedReason from RefreshToken t where t.id = :id")
+    Optional<RevocationReason> findRevokedReasonById(@Param("id") UUID id);
+
+    /**
      * Revokes every still-active token of a family: used on logout ({@code LOGOUT}) and when token reuse (theft) is
      * detected ({@code REUSE}). Tokens revoked earlier keep their original reason.
      *

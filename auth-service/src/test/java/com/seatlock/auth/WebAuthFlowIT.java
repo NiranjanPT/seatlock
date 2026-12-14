@@ -7,6 +7,7 @@ import com.seatlock.auth.api.dto.LoginRequest;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
@@ -77,9 +78,13 @@ class WebAuthFlowIT extends AbstractIntegrationTest {
     }
 
     @Test
-    void reusingARotatedCookieRevokesTheFamilyAndLeavesTheCookieAlone() {
+    void reusingARotatedCookieAfterTheGraceRevokesTheFamilyAndLeavesTheCookieAlone() {
         WebSession first = webLogin();
         WebSession second = webRefresh(first.cookie());
+        // Replayed later than the 10 s reuse grace
+        assertThat(jdbc.update("""
+                update refresh_tokens set revoked_at = revoked_at - interval '11 seconds'
+                where token_hash = encode(sha256(?::bytea), 'hex')""", first.cookie())).isEqualTo(1);
 
         // An old cookie value comes back: reuse detection works in web mode too
         client.post().uri("/api/v1/auth/refresh")
@@ -91,6 +96,37 @@ class WebAuthFlowIT extends AbstractIntegrationTest {
                 .expectHeader().doesNotExist(HttpHeaders.SET_COOKIE);
 
         assertThat(revokedReasons(first.cookie())).contains("REUSE").doesNotContainNull();
+        expectWebRefreshRejected(second.cookie());
+    }
+
+    /**
+     * P16 F-J1, as the browser saw it on AWS: the page reloads while its refresh is in flight, so the reloaded page
+     * sends the old cookie again. Inside the grace it gets a new cookie in the same session; a further replay is reuse.
+     */
+    @Test
+    void aReloadWithTheOldCookieInsideTheGraceKeepsTheSessionOnce() {
+        WebSession first = webLogin();
+        WebSession second = webRefresh(first.cookie());
+
+        WebSession reloaded = webRefresh(first.cookie()); // 200 with a new cookie and no token in the body (toSession)
+
+        assertThat(reloaded.cookie()).isNotIn(first.cookie(), second.cookie());
+        assertThat(familyOf(reloaded.cookie())).isEqualTo(familyOf(first.cookie()));
+        client.get().uri("/api/v1/users/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + reloaded.accessToken())
+                .exchange()
+                .expectStatus().isOk();
+        WebSession next = webRefresh(reloaded.cookie()); // the reloaded tab keeps refreshing normally
+
+        // The old cookie a third time: reuse, the family is revoked and no cookie is touched
+        client.post().uri("/api/v1/auth/refresh")
+                .header(RefreshCookies.CLIENT_HEADER, "web")
+                .cookie(RefreshCookies.NAME, first.cookie())
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().doesNotExist(HttpHeaders.SET_COOKIE);
+        assertThat(revokedReasons(first.cookie())).contains("REUSE").doesNotContainNull();
+        expectWebRefreshRejected(next.cookie());
         expectWebRefreshRejected(second.cookie());
     }
 
@@ -232,6 +268,12 @@ class WebAuthFlowIT extends AbstractIntegrationTest {
 
     private static List<String> attributes(String setCookie) {
         return Arrays.stream(setCookie.split(";")).skip(1).map(String::trim).toList();
+    }
+
+    private UUID familyOf(String refreshToken) {
+        return jdbc.queryForObject(
+                "select family_id from refresh_tokens where token_hash = encode(sha256(?::bytea), 'hex')",
+                UUID.class, refreshToken);
     }
 
     /** The revoked_reason of every token in the family of {@code refreshToken}. */

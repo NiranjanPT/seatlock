@@ -12,6 +12,9 @@ import org.springframework.stereotype.Component;
  *       metrics just as it stays out of logs.</li>
  *   <li>{@code seatlock_auth_refresh_reuse_total}: rotated refresh tokens presented again, each one revoking a whole
  *       session. Should stay at 0; any increase means a stolen token or a client that refreshes twice at once.</li>
+ *   <li>{@code seatlock_auth_refresh_grace_total}: rotated refresh tokens accepted once more inside the reuse grace
+ *       window (a reload racing its own refresh, P16 F-J1). Normal at a low rate; a jump means clients race their
+ *       refreshes.</li>
  * </ul>
  */
 @Component
@@ -20,6 +23,7 @@ public class AuthMetrics {
     private final Counter loginSuccess;
     private final Counter loginFailure;
     private final Counter refreshReuse;
+    private final Counter refreshGrace;
 
     public AuthMetrics(MeterRegistry registry) {
         // Registered up front (at 0), so dashboards show 0 instead of "no data"
@@ -27,6 +31,9 @@ public class AuthMetrics {
         this.loginFailure = logins(registry, "failure");
         this.refreshReuse = Counter.builder("seatlock.auth.refresh.reuse")
                 .description("Rotated refresh tokens presented again (session revoked as possibly stolen)")
+                .register(registry);
+        this.refreshGrace = Counter.builder("seatlock.auth.refresh.grace")
+                .description("Rotated refresh tokens accepted once more inside the reuse grace window")
                 .register(registry);
     }
 
@@ -40,6 +47,10 @@ public class AuthMetrics {
 
     public void refreshTokenReused() {
         refreshReuse.increment();
+    }
+
+    public void refreshTokenGraceUsed() {
+        refreshGrace.increment();
     }
 
     private static Counter logins(MeterRegistry registry, String outcome) {
