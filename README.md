@@ -477,15 +477,15 @@ make devtools-status
 | Stage | What it does | Fails the build when |
 |---|---|---|
 | Checkout & version | short SHA, POM version, image tags | a release tag differs from the POM version |
-| Backend unit tests ∥ Frontend | `mvn test` (JaCoCo) ∥ `npm ci`, lint, format, typecheck, Vitest + coverage, build, `npm audit` | a test or check fails, a critical npm advisory |
+| Backend unit tests ∥ Frontend ∥ Infra checks | `mvn test` (JaCoCo) ∥ `npm ci`, lint, format, typecheck, Vitest + coverage, build, `npm audit` ∥ when `infra/**` changed: `terraform fmt -check` + `validate` (no AWS credentials), `ansible-playbook --syntax-check` | a test or check fails, a critical npm advisory |
 | Backend integration tests | `mvn verify -DskipUTs`, Testcontainers (Postgres, Redis, Kafka, MinIO, Mailpit) | an IT fails |
 | SonarQube ∥ Dependency-Check | backend + frontend analysis, each followed by its quality gate "SeatLock way" ∥ NVD update (3 attempts) + aggregate scan | a gate is not OK; a dependency CVE with CVSS ≥ 9 |
 | Publish Maven | `deploy -DskipTests -DskipITs` to Nexus (main: snapshots, tags: releases) | the upload fails |
 | Docker build | the six images, `localhost:8092/seatlock/<name>:<sha>` | a build fails |
 | Trivy | every image, scanned from a `docker save` tarball (no Docker socket) | a CRITICAL with a fix available |
-| Push images | main: `:<sha>` + `:main-latest`; tag `vX.Y.Z`: `:<sha>` + `:X.Y.Z` | the push fails |
+| Push images | to Nexus **and ECR**, one image after another, 5 attempts with growing pauses; main: `:<sha>` + `:main-latest`; tag `vX.Y.Z`: `:<sha>` + `:X.Y.Z` | the push fails |
 | Deploy dev (gitops) | main: commits the new tag to `seatlock-gitops` `values-dev.yaml` (ArgoCD rolls it out) | the push to seatlock-gitops fails (3 attempts) |
-| Prod approval | main, **no agent**: "Promote <sha> to prod?" for 15 min; records approved / rejected / no answer; deploys nothing until P16 | never (only an aborted build ends ABORTED) |
+| Prod approval | main, **no agent**: "Promote <sha> to prod?" for 15 min. **Approved:** tag `prod-<sha>` in ECR and commit the sha to `values-aws.yaml` (ArgoCD rolls prod, on the next start if the instance is stopped). Rejected / no answer: recorded, nothing deployed | never (only an aborted build ends ABORTED) |
 
 - **Branches:** every branch runs everything up to Trivy; only `main` and release tags publish. Each branch gets its
   own Sonar projects (`seatlock-backend-<branch>`), so main's results are never overwritten.
@@ -559,7 +559,80 @@ Design, the verification and its numbers: [docs/progress/P14.md](docs/progress/P
 
 ## Deployment on AWS
 
-*TODO (P16): k3s on EC2 with Terraform and Ansible, images from ECR, `values-aws.yaml`.*
+**Prod** runs on one EC2 instance in Sydney (`ap-southeast-2`) with k3s, deployed by ArgoCD from
+`seatlock-gitops` (`values-aws.yaml`), exactly like dev. It costs money only while it runs: it is **stopped** between
+sessions and a nightly schedule stops it anyway.
+
+```
+Jenkins (main) ─push─► ECR ◄─pull (instance role, kubelet credential provider)─┐
+   └─ you approve ─► tag prod-<sha> + commit to values-aws.yaml ◄─poll─ ArgoCD ─► k3s on EC2 (m7i-flex.large)
+browser ─https (Let's Encrypt, your IP only)─► Traefik ─► web / gateway ─► services; posters ─presigned─► S3
+```
+
+- **Infrastructure:** Terraform in [`infra/terraform`](infra/terraform) (stacks `shared` = ECR, the CI's push policy,
+  the budget; `prod` = VPC without NAT, the node, Elastic IP, auto-stop, the posters bucket). Host configuration:
+  Ansible in [`infra/ansible`](infra/ansible) (hardening, pinned k3s with secrets encryption, ECR pulls by the instance
+  role, Traefik with Let's Encrypt, ArgoCD, the three Secrets, the root app); a second run reports `changed=0`.
+- **Address:** `https://54-253-95-49.sslip.io` (Elastic IP + sslip.io). Port 80 is open to the world for the ACME
+  challenge and the redirect only; 443, SSH and the k3s API accept only your IP.
+- **Not on AWS:** monitoring (memory), MinIO (real S3 instead). Mailpit stays, reachable by port-forward only.
+
+**Every session** (the guard rails are in [`scripts/aws.sh`](scripts/aws.sh)):
+```bash
+timedatectl                 # "System clock synchronized: yes" first: AWS rejects requests from a skewed clock
+make aws-myip               # FIRST, every session: allow only your current IP (/32) for 22, 443, 6443
+make aws-hotspot            # instead, on the Jio hotspot: SSH/kubectl need the carrier block (see below)
+make aws-start              # start the instance (state change only); waits for the page, then for the APIs (~4-5 min)
+make aws-status             # state, host, your IP vs the rule, next auto-stop, ArgoCD, budget, credits left, drift
+make aws-autostop-pause     # a session past 01:30 IST: skip the nightly stop (the idle alarm stays)
+make aws-autostop-resume    # ALWAYS before you leave
+make aws-stop               # stop: EBS and the Elastic IP are kept, so the data and the certificate come back
+```
+
+| Target | What it does |
+|---|---|
+| `aws-plan`, `aws-apply`, `aws-up` | Terraform plans of both stacks, saved for review; apply exactly those plans (asks "yes") |
+| `aws-ssh`, `aws-kubeconfig`, `aws-ansible`, `aws-smoke` | SSH, the kubeconfig (`~/.kube/seatlock-aws`, 0600), the playbook, `smoke.sh` against the host; each checks your IP first |
+| `aws-demo-open`, `aws-demo-close` | open 443 to everyone for a demo, and close it again afterwards |
+| `aws-plan-destroy`, `aws-destroy`, `aws-destroy-all` | show what would go; destroy prod (asks for the account id); also the shared stack |
+
+- **Auto-stop, two safety nets:** EventBridge Scheduler stops the instance every night at **01:30 IST** (a role that
+  may only `ec2:StopInstances` on this instance), and a CloudWatch alarm stops it after **60 min below 20 % CPU**
+  (measured idle: 17.4–18 %). `aws.sh` reads the real instance state before every plan, so a stop by either net never
+  makes the next apply start the instance again.
+- **After a start, the page comes first and the APIs ~4–5 min later** (the five JVMs, Flyway, Kafka). Until then the
+  API answers 503. `aws-start` therefore waits for `/healthz` and then until `GET /api/v1/movies` returns 200 and auth
+  answers its refresh probe (401 without a cookie), printing "warming up" with the elapsed time (timeout 8 min,
+  `API_WAIT_S` overrides it).
+- **Stop/start** keeps everything durable: the databases, the posters, the certificate (no new issuance). Redis and
+  Mailpit start empty by design (caches, 5-min locks, rate-limit buckets; a test inbox).
+- **Destroy/recreate** comes back **empty** (Decision 10) on a **new Elastic IP, so a new host**: commit the new
+  `publicUrl`, start with Let's Encrypt staging, then switch (runbook in
+  [docs/progress/P16.md](docs/progress/P16.md#f-t1-runbook-lets-encrypt-staging--production)). Details:
+  [infra/terraform/README.md](infra/terraform/README.md).
+- **On the Jio hotspot:** carrier-grade NAT uses a different public IP per destination port, so with a /32 HTTPS
+  works but SSH and kubectl time out. `make aws-hotspot` allows the carrier's block for this session; `make aws-myip`
+  restores the strict rule.
+- **Clock:** on 7 Dec the laptop clock jumped 5 h 30 min ahead after a suspend (RTC in local time for a Windows dual
+  boot), and every AWS call failed until it was synced. Hence `timedatectl` first.
+
+**Cost** (Sydney prices, 7 Dec; Free plan with credits, budget `seatlock-monthly` alerts at $5 and $10 actual and
+$20 forecast, credits not subtracted):
+
+| Resource | Running, per hour | Stopped, per month | Destroyed, per month |
+|---|---|---|---|
+| EC2 m7i-flex.large (2 vCPU, 8 GiB) | $0.1197 | $0 | $0 |
+| Elastic IP (public IPv4) | $0.0050 | $3.65 | $0 |
+| EBS gp3 30 GB, encrypted | $0.0039 | $2.88 | $0 |
+| ECR (6 repos, lifecycle-limited) | ~$0.0005 | ~$0.20–0.40 | ~$0.20–0.40 (shared stack kept) |
+| S3 posters, VPC, S3 gateway endpoint, IAM, scheduler, 1 alarm, budget | ~$0 | ~$0 | $0 |
+| **Total** | **≈ $0.13/h (≈ $3.10 per 24 h)** | **≈ $6.9/month** | **≈ $0.40/month** |
+
+No NAT gateway, load balancer, EKS or managed databases. Spent by 14 Dec 2026, a week of building and verifying:
+**$2.36** (gross). The $5 alert will fire every month from the stopped baseline alone; that is expected.
+
+Design, verification and findings: [docs/progress/P16.md](docs/progress/P16.md),
+[docs/interview-notes.md](docs/interview-notes.md#p16--aws-terraform-ansible-k3s-gitops-prod).
 
 ## Observability (Prometheus, Grafana, Alertmanager → Slack, Loki)
 

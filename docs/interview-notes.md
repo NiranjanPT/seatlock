@@ -2808,3 +2808,124 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 - **`pkill -f pattern` matches the shell running it** when the pattern is on its own command line.
 - **Grafana renders only the panels in view:** a headless screenshot needs a viewport tall enough for the whole
   dashboard, not scrolling.
+
+## P16 – AWS: Terraform, Ansible, k3s, GitOps prod
+
+### Why, for interviews
+
+**The shape: one cheap node, everything as code, money only while it runs**
+- **Terraform, two stacks with separate state:**
+  - `shared` lives as long as the project: ECR, the CI's least-privilege push policy, the budget.
+  - `prod` can be destroyed and recreated: VPC, k3s node, Elastic IP, auto-stop, posters bucket.
+  - The state lives in S3 with S3's native lock file. That bucket is the one thing created by hand: Terraform can't
+    create the bucket that holds its own state.
+- **Ansible configures the host:**
+  - hardening, a pinned k3s (checksum-verified), secrets encryption at rest, graceful shutdown;
+  - ECR pulls through the **instance role** (kubelet credential provider, no long-lived pull secret);
+  - Traefik with Let's Encrypt, ArgoCD, the Secrets.
+  - A second run reports `changed=0`: that is the idempotency proof.
+- **The app is deployed exactly like dev, by ArgoCD from git.** A green build pushes to Nexus and ECR. My approval in
+  Jenkins tags `prod-<sha>` in ECR (a manifest `put-image`, no layer upload) and commits the sha to
+  `values-aws.yaml`. Rollback is a `git revert`.
+- **Why not EKS, NAT, a load balancer or RDS?** Each one costs more per month than the whole stopped environment. A
+  single m7i-flex.large (the only 8 GiB type the Free plan allows) costs ≈ $0.13/h running and ≈ $6.9/month
+  stopped (EBS + Elastic IP). I spent **$2.36** in a week of building and verifying.
+- **Cost guard rails:**
+  - a budget with credits **not** subtracted (otherwise it would never alert);
+  - a nightly EventBridge Scheduler stop whose role may only stop **this** instance;
+  - an idle-CPU alarm;
+  - a script that reads the real instance state before every plan, so a stop done by those safety nets never makes
+    the next `apply` start the instance again (drift handling).
+
+**Security choices worth explaining**
+- **Exposure:**
+  - Port 80 is open only for the ACME challenge and the redirect.
+  - 443, SSH and the k3s API accept only the operator's IP. A "demo" switch opens 443.
+  - IMDSv2 is required, with hop limit 2.
+- **NetworkPolicy on k3s:** default deny, plus the flows SeatLock needs. **Only catalog** may reach the instance
+  metadata service (it presigns S3 URLs with the role's credentials), and S3 is reachable only through the S3
+  prefix-list CIDRs.
+- **Proven with probes, not assumed.** Allowed: gateway → auth, catalog → IMDS (a real IMDSv2 token, HTTP 200),
+  catalog → S3. Timed out: web → postgres, another namespace → booking, booking → IMDS/S3/internet.
+- **Secrets at rest:** k3s encrypts them (aescbc). Proof: the raw row in k3s' datastore starts with
+  `k8s:enc:aescbc:v1:`.
+- **CI least privilege:** the CI user's broad AWS-managed ECR policy was removed once CloudTrail showed every action
+  CI really used was in the narrow policy.
+
+**Things I found by measuring**
+- **A NetworkPolicy gap on pod start (F-P1):** my first probes leaked. A brand-new pod has unrestricted egress for
+  under a second, until kube-router puts its IP into the policy sets. I measured it: open at 0 s, closed from 1 s on.
+  App JVMs need 10+ s before their first connection, so it's documented, not fixed. Cilium-style CNIs close this.
+- **The idle alarm could never fire (F-A1):** I had guessed 3 % CPU. The measured idle of k3s, Kafka, PostgreSQL,
+  ArgoCD and five JVMs was 17.4–18 % (Kafka alone ~190m), so I set 20 %, with the trade-off said out loud. A
+  network-based "no traffic" alarm would be better.
+- **A clean STOP/START:** the same data, the same poster, the same certificate serial, no new ACME issuance (the
+  ACME storage is on a volume). Redis and Mailpit start empty by design.
+
+### Likely questions (short model answers)
+1. **"Refresh-token rotation logged your users out on AWS but not locally. Why, and how did you fix it?" (F-J1)**
+   - **The design:** every refresh rotates the token, and a rotated token presented again means a copy exists. That
+     is reuse detection from the OAuth security BCP, so the whole token family is revoked.
+   - **The bug:** the SPA refreshes on every page load. A reload while that refresh is in flight sends the *old*
+     cookie again, because the browser hasn't stored the new one yet. On localhost that window is microseconds; at
+     ~300 ms India→Sydney it's easy to hit, so the user was logged out.
+   - **The fix is a reuse grace window**, like Auth0's "reuse interval" and Okta's grace period: a just-rotated token
+     is accepted **once** within 10 s. A second reuse, or any reuse later, still revokes the family. "Once" is one
+     atomic SQL compare-and-set that also checks the family is still active, so a logged-out session can't be
+     revived.
+   - **Hashes only:** I store only SHA-256 hashes, so I can't return "the" successor. Instead I issue a fresh one in
+     the same family, and both die together on logout or reuse.
+   - **The trade-off:** a thief who replays within 10 s isn't detected that one time. That's why it's short and
+     single-use.
+   - **Tests:** a 2-request race (both 200) and a 10-request race (2 succeed, then the family is revoked).
+2. **"SSH to your server timed out, but the website worked from the same laptop. What was going on?" (F-N1)**
+   - The security group allowed my IP as a /32, as checkip reported it. Comparing the source IPs the node actually
+     saw showed that my mobile carrier's CGNAT picks **a different public IP per destination port**: web traffic
+     left from 152.58.6.205, SSH arrived from 152.58.7.169.
+   - So 443 matched my /32 and 22/6443 didn't.
+   - **Fix:** a "hotspot mode" that allows the carrier's /14 for SSH and kubectl during a session, and a strict /32
+     again before I leave. Both are one `make` target that may only change the SG rules.
+   - **Lesson:** "what's my IP" is per flow behind CGNAT, and a timeout (not a refusal) is the signature of a
+     firewall drop.
+3. **"Your image pushes to ECR kept failing. How did you make CI reliable over a bad uplink?"**
+   - **Symptom:** uploads of 100+ MB layers over a phone hotspot to Sydney hit timeouts and connection resets, each
+     time on a different layer, and the build failed.
+   - **Pushes:** one image at a time instead of parallel; 5 attempts with growing pauses; a per-layer log (present /
+     mounted / uploaded), so a retry is visible rather than silent.
+   - **Cleanup:** after a failed push, the ECR tags are removed, so a half-pushed `<sha>` never looks deployable.
+   - **Timeout:** raised to 150 min, because the whole pipeline (including the approval wait) was hitting it.
+   - **Blob mounting** took the push from ~41 min for one image to **5.5 min for all six, 0 retries**.
+4. **"What is ECR blob mounting and why did it matter?"**
+   - My four Spring images share the same OS and JRE layers. By default each repository gets its own upload of
+     those layers.
+   - With cross-repository blob mounting (an ECR registry setting since 2026), the client tells ECR "this layer
+     exists in `seatlock/gateway`", and ECR links it instead of receiving it again. 9 of each image's layers were
+     mounted, and only the app layers were uploaded.
+   - **The IAM detail:** mounting needs `ecr:GetDownloadUrlForLayer` on the **source** repository. CloudTrail shows a
+     `MountLayer` event, but that isn't an IAM action, so I checked the docs before removing the broad policy.
+5. **"Tell me about a production-ish incident you debugged." (the clock jump)**
+   - **Symptom:** mid-session, every AWS call failed (Terraform, the CLI, the CI's ECR login), and Jenkins stopped
+     scanning branches.
+   - **Cause:** `timedatectl` showed the laptop clock **5 h 30 min fast** after a suspend. The hardware clock is kept
+     in local time for a Windows dual boot, and after resume it was read as UTC. AWS rejects requests signed with a
+     skewed clock. Jenkins had stamped its last scan in the future, so it waited for "the next 2 minutes" hours away.
+   - **Fix:** sync the clock, then a manual "Scan now".
+   - **Prevention:** "`timedatectl` before any AWS call" is now in the README and runbooks. Nothing was applied while
+     the clock was wrong, because the guard rails refuse to run without a valid AWS identity.
+
+### Gotchas
+- **Let's Encrypt staging → production doesn't re-issue by itself:** Traefik keeps serving a valid staging certificate
+  that covers the host. Move the staging storage aside and trigger a router reload (I deleted the web pod). **Not** a
+  Traefik restart: with `externalTrafficPolicy: Local`, port 80 refuses connections for the first seconds, and the
+  first HTTP-01 attempt fails.
+- **Kubernetes 1.37's kubelet rejects `--shutdown-grace-period` as a flag:** k3s crash-looped 51 times. It belongs
+  in a kubelet config drop-in.
+- **A STOMP-over-WebSocket client must offer the `v1x.stomp` subprotocols.** Spring answers with one, and a client
+  that offered none must fail the connection (close code 1002). CONNECT also needs the bearer token.
+- **The admin API can't delete a show that has started** (correct domain rule): clean test data up the same day.
+- **The AWS CLI omits `KeyCount: 0` / `Contents` for an empty bucket listing:** count with
+  `length(Contents || [])`.
+- **CloudTrail `lookup-events` pages at 50:** a `--max-results` cap silently hid most of a month's events until I
+  let the CLI paginate.
+- **`pgrep -f` matches the shell that runs it** when the pattern is on its own command line (it killed my shell
+  again).
