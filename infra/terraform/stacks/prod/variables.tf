@@ -56,9 +56,13 @@ variable "nightly_stop_paused" {
 }
 
 variable "idle_cpu_threshold" {
+  # Measured (P16 F-A1): the node idles at 17.4-18.0 % average CPU (k3s, Kafka ~190m, Postgres, ArgoCD, 5 JVMs);
+  # light use runs at 21-25 %. 3 % could never fire. 20 % = idle for an hour. Trade-off: a quiet hour with the site
+  # open can stop it too (aws-start again); the 01:30 IST nightly stop stays the main net. Future work: a
+  # NetworkIn-based "no traffic" alarm, which does not depend on the idle CPU of the stack.
   description = "Idle alarm: average CPU % below this for 60 min stops the instance"
   type        = number
-  default     = 3
+  default     = 20
 }
 
 variable "ssh_public_key_path" {
