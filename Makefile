@@ -185,7 +185,7 @@ aws-apply: ## Apply the plans saved by aws-plan, unchanged (asks "yes"), then wr
 aws-up: ## aws-plan + aws-apply in one go (still asks "yes")
 	scripts/aws.sh up
 
-aws-start: ## Start the instance (applies only the state change), wait for https://<host>/healthz
+aws-start: ## Start the instance (applies only the state change), wait for /healthz, then until the APIs answer (~4-5 min)
 	scripts/aws.sh start
 
 aws-stop: ## Stop the instance (EBS and Elastic IP kept, data kept); applies only the state change

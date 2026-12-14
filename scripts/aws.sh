@@ -259,6 +259,31 @@ wait_https() {
     yellow "not answering yet after 10 min: $url (make aws-status; ArgoCD may still be syncing)"
 }
 
+# /healthz is nginx in the web pod: it answers long before the JVMs. The APIs need ~4-5 min more after a start
+# (Spring Boot, Flyway, Kafka). Wait until gateway + catalog serve GET /api/v1/movies (200) and auth answers its
+# refresh endpoint (401 without a cookie; 502/503 while starting). Booking sits behind the gateway's JWT check, so it
+# cannot be probed without a login; it starts together with the others. API_WAIT_S overrides the 8-min timeout.
+wait_api() {
+    local base=$1 waited=0 limit=${API_WAIT_S:-480} movies auth
+    yellow "warming up: the page is up, the APIs (JVMs) are usually ready ~4-5 min after it. Waiting up to $((limit / 60)) min..."
+    while :; do
+        movies=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base/api/v1/movies" || true)
+        auth=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'X-Auth-Client: web' \
+            "$base/api/v1/auth/refresh" || true)
+        if [ "$movies" = 200 ] && [ "$auth" = 401 ]; then
+            green "APIs ready after ${waited} s: GET /api/v1/movies 200, auth refresh 401 (no cookie)"
+            return 0
+        fi
+        if [ "$waited" -ge "$limit" ]; then
+            red "APIs not ready after $((limit / 60)) min (movies $movies, auth $auth): make aws-status, then the pods (make aws-kubeconfig)"
+            return 1
+        fi
+        printf '  %3d s: movies %s, auth %s\n' "$waited" "$movies" "$auth"
+        sleep 15
+        waited=$((waited + 15))
+    done
+}
+
 cmd_start() {
     preflight
     sync_running
@@ -269,7 +294,7 @@ cmd_start() {
     if ! ip_in "$(current_ip)" "$(sg_cidr)"; then
         yellow "Your IP is not the one the security group allows: run make aws-myip to reach the site"
     else
-        wait_https
+        wait_https && wait_api "$(tf_out public_url)"
     fi
 }
 
