@@ -55,7 +55,8 @@ seatlock:
     # Deletes expired refresh tokens (RefreshTokenHousekeeping)
     interval: 1h
   admin:
-    # Bootstrap admin, created on startup if missing. Skipped (with a warning) when either value is empty.
+    # Bootstrap admin, created on startup if missing. If it exists with another password, the password is changed to
+    # this one and its sessions are ended (rotation, P17). Skipped (with a warning) when either value is empty.
     email: ${ADMIN_EMAIL:}
     password: ${ADMIN_PASSWORD:}
     name: ${ADMIN_NAME:SeatLock Admin}

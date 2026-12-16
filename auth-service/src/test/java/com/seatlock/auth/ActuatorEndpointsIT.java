@@ -44,7 +44,8 @@ class ActuatorEndpointsIT extends AbstractIntegrationTest {
         // Custom security metrics exist from startup (at 0), so dashboards and alerts never see "no data"
         assertThat(body).contains("seatlock_auth_logins_total{").contains("outcome=\"success\"")
                 .contains("outcome=\"failure\"").contains("seatlock_auth_refresh_reuse_total{")
-                .contains("seatlock_auth_refresh_grace_total{");
+                .contains("seatlock_auth_refresh_grace_total{")
+                .contains("seatlock_auth_admin_password_synced_total{");
     }
 
     /**

@@ -15,6 +15,8 @@ import org.springframework.stereotype.Component;
  *   <li>{@code seatlock_auth_refresh_grace_total}: rotated refresh tokens accepted once more inside the reuse grace
  *       window (a reload racing its own refresh, P16 F-J1). Normal at a low rate; a jump means clients race their
  *       refreshes.</li>
+ *   <li>{@code seatlock_auth_admin_password_synced_total}: the bootstrap admin's password was changed to the configured
+ *       one at startup (a rotation, P17). At most 1 per pod start; an increase nobody planned needs a look.</li>
  * </ul>
  */
 @Component
@@ -24,6 +26,7 @@ public class AuthMetrics {
     private final Counter loginFailure;
     private final Counter refreshReuse;
     private final Counter refreshGrace;
+    private final Counter adminPasswordSynced;
 
     public AuthMetrics(MeterRegistry registry) {
         // Registered up front (at 0), so dashboards show 0 instead of "no data"
@@ -34,6 +37,9 @@ public class AuthMetrics {
                 .register(registry);
         this.refreshGrace = Counter.builder("seatlock.auth.refresh.grace")
                 .description("Rotated refresh tokens accepted once more inside the reuse grace window")
+                .register(registry);
+        this.adminPasswordSynced = Counter.builder("seatlock.auth.admin.password.synced")
+                .description("Bootstrap admin password changed to the configured one at startup")
                 .register(registry);
     }
 
@@ -51,6 +57,10 @@ public class AuthMetrics {
 
     public void refreshTokenGraceUsed() {
         refreshGrace.increment();
+    }
+
+    public void adminPasswordSynced() {
+        adminPasswordSynced.increment();
     }
 
     private static Counter logins(MeterRegistry registry, String outcome) {

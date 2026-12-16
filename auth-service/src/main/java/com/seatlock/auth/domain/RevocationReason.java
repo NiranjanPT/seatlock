@@ -9,7 +9,10 @@ public enum RevocationReason {
      */
     ROTATED,
 
-    /** Its session was ended by {@code /auth/logout}. Presenting it again is a stale client, not theft. */
+    /**
+     * Its session was ended on purpose: by {@code /auth/logout}, or for all of the admin's sessions when the admin
+     * password is rotated. Presenting it again is a stale client, not theft.
+     */
     LOGOUT,
 
     /** Revoked because another token of its family was reused. */

@@ -71,6 +71,19 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
             @Param("reason") RevocationReason reason);
 
     /**
+     * Ends every session of one user, on all devices: used when the bootstrap admin's password is rotated. Tokens
+     * revoked earlier keep their original reason.
+     *
+     * @return number of tokens revoked
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            update RefreshToken t set t.revokedAt = :now, t.revokedReason = :reason
+            where t.user.id = :userId and t.revokedAt is null""")
+    int revokeAllOfUser(@Param("userId") UUID userId, @Param("now") Instant now,
+            @Param("reason") RevocationReason reason);
+
+    /**
      * Housekeeping: deletes every token that has expired, revoked or not. An expired token can never be used again,
      * so its row only takes space. (Trade-off: replaying a deleted token is answered as "unknown" instead of
      * triggering reuse detection; it was useless to an attacker anyway, because it had expired.)
