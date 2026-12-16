@@ -17,7 +17,7 @@ locals {
     jwt-secret     = 1 # one HS256 key for gateway, auth, catalog and booking (Decision 6)
     db-password    = 1 # the PostgreSQL role "seatlock"; needs ALTER ROLE as well
     admin-email    = 1 # the bootstrap admin (Decision 10)
-    admin-password = 2
+    admin-password = 3
   }
 
   secret_values = {
