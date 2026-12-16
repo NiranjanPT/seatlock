@@ -72,7 +72,7 @@ pipeline {
                                         sh '''
                                             export TF_PLUGIN_CACHE_DIR=/cache/terraform TF_IN_AUTOMATION=1 HOME=/tmp
                                             terraform fmt -check -recursive -diff infra/terraform
-                                            for s in shared prod; do
+                                            for s in shared prod secrets; do
                                                 for i in 1 2 3; do
                                                     terraform -chdir=infra/terraform/stacks/$s init -backend=false -input=false -no-color >/dev/null && break
                                                     [ $i = 3 ] && exit 1; echo "terraform init $s failed (attempt $i), retrying"; sleep 20

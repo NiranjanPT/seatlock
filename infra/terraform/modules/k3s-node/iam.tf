@@ -56,14 +56,24 @@ data "aws_iam_policy_document" "node" {
     resources = ["${var.posters_bucket_arn}/uploads/*", "${var.posters_bucket_arn}/movies/*"]
   }
 
-  # P17 (External Secrets from SSM Parameter Store, SecureString with the AWS-managed key aws/ssm): read only
+  # External Secrets Operator (P17) reads the app's secrets from SSM Parameter Store: read only, prod's path only.
+  # k3s has no IAM roles per pod (that needs a public OIDC issuer, as on EKS), so every pod that may reach IMDS gets
+  # this role, catalog-service included. Two things keep the secrets to ESO:
+  #   - inside the cluster, NetworkPolicy: catalog may connect to S3's addresses only, not to SSM;
+  #   - outside, aws:SourceIp: the credentials read parameters only from this node's Elastic IP, so a stolen copy
+  #     is useless for that anywhere else.
   statement {
     sid     = "SsmReadSeatlock"
     actions = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
     resources = [
-      "arn:aws:ssm:${var.region}:${local.account}:parameter/seatlock",
-      "arn:aws:ssm:${var.region}:${local.account}:parameter/seatlock/*",
+      "arn:aws:ssm:${var.region}:${local.account}:parameter/seatlock/prod",
+      "arn:aws:ssm:${var.region}:${local.account}:parameter/seatlock/prod/*",
     ]
+    condition {
+      test     = "IpAddress"
+      variable = "aws:SourceIp"
+      values   = ["${aws_eip.this.public_ip}/32"]
+    }
   }
   statement {
     sid       = "SsmDecrypt"

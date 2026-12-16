@@ -9,6 +9,7 @@
 #
 # Usage: scripts/aws.sh <plan|apply|up|start|stop|status|myip|hotspot|demo-open|demo-close|autostop-pause|autostop-resume|
 #                        ssh|kubeconfig|ansible|smoke|
+#                        secrets-plan|secrets-apply|secrets-sync|secrets-check|secrets-new <name>|
 #                        plan-destroy|destroy|destroy-all|inventory>
 set -euo pipefail
 
@@ -16,6 +17,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TF_DIR="$ROOT/infra/terraform/stacks"
 PROD="$TF_DIR/prod"
 SHARED="$TF_DIR/shared"
+SECRETS="$TF_DIR/secrets"
 ANSIBLE_DIR="$ROOT/infra/ansible"
 GITOPS_DIR="${GITOPS_DIR:-$ROOT/../seatlock-gitops}"
 ACCOUNT=969788248493
@@ -23,7 +25,10 @@ export AWS_REGION=ap-southeast-2 AWS_DEFAULT_REGION=ap-southeast-2 AWS_PAGER=""
 export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$HOME/.terraform.d/plugin-cache}" TF_IN_AUTOMATION=1
 SSH_KEY="$HOME/.ssh/seatlock-aws_ed25519"
 KUBECONFIG_AWS="$HOME/.kube/seatlock-aws"
+APP_NAMESPACE=seatlock-prod
+# The operator's copy of prod's secret values (0700, files 0600): the input of stacks/secrets and aws-smoke's login
 SECRETS_DIR="$HOME/.config/seatlock/aws"
+SECRET_FILES=(jwt_secret db_password admin_email admin_password)
 # A dedicated known_hosts: the Elastic IP's host key changes only when the instance is recreated
 KNOWN_HOSTS="$HOME/.ssh/known_hosts_seatlock_aws"
 SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=accept-new
@@ -474,9 +479,175 @@ cmd_smoke() {
     require_running
     require_ip
     [ -f "$SECRETS_DIR/admin_email" ] && [ -f "$SECRETS_DIR/admin_password" ] ||
-        die "no admin credentials in $SECRETS_DIR (written by the Ansible role seatlock_secrets)"
+        die "no admin credentials in $SECRETS_DIR (created by make aws-secrets-plan)"
     BASE_URL=$(tf_out public_url) ADMIN_EMAIL=$(cat "$SECRETS_DIR/admin_email") \
         ADMIN_PASSWORD=$(cat "$SECRETS_DIR/admin_password") "$ROOT/scripts/smoke.sh"
+}
+
+# ------------------------------------------------------------------------------------------------------------ secrets
+# P17: file (operator) -> Terraform value_wo -> SSM /seatlock/prod/* -> External Secrets Operator -> Kubernetes Secret.
+# No value is ever printed or passed as a command-line argument (visible in `ps`).
+param_name() { echo "/seatlock/prod/${1//_/-}"; }
+
+# A new random value into $SECRETS_DIR/<name>: letters and digits only, safe in YAML, URLs and shells
+generate_secret() {
+    local name=$1 length
+    case "$name" in
+        jwt_secret) length=64 ;;
+        db_password) length=32 ;;
+        admin_password) length=24 ;;
+        *) die "cannot generate $name (jwt_secret, db_password or admin_password)" ;;
+    esac
+    (umask 077; python3 -I -c 'import secrets, string, sys
+print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(int(sys.argv[1]))))' "$length" \
+        > "$SECRETS_DIR/$name")
+}
+
+# Every value file exists. A missing one is generated only for a NEW environment: if SSM already has that parameter, a
+# fresh value would silently differ from what prod uses.
+ensure_secret_files() {
+    local name existing
+    (umask 077; mkdir -p "$SECRETS_DIR")
+    for name in "${SECRET_FILES[@]}"; do
+        [ ! -s "$SECRETS_DIR/$name" ] || continue
+        existing=$(aws ssm get-parameters --names "$(param_name "$name")" --query 'length(Parameters)' --output text)
+        [ "$existing" = 0 ] ||
+            die "$SECRETS_DIR/$name is missing but $(param_name "$name") exists in SSM: restore the file, do not generate"
+        if [ "$name" = admin_email ]; then
+            (umask 077; sed -n 's/^ADMIN_EMAIL=//p' "$ROOT/.env" | tail -1 > "$SECRETS_DIR/admin_email")
+            [ -s "$SECRETS_DIR/admin_email" ] || die "no ADMIN_EMAIL in .env"
+        else
+            generate_secret "$name"
+        fi
+        yellow "created $SECRETS_DIR/$name"
+    done
+}
+
+# Call only in a subshell: the values live in the environment of that one terraform process
+load_secret_vars() {
+    local name
+    # Terraform's and the SDK's debug logs contain request bodies, i.e. the values
+    unset TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH
+    for name in "${SECRET_FILES[@]}"; do
+        export "TF_VAR_$name=$(cat "$SECRETS_DIR/$name")"
+    done
+}
+
+# scan <what> <file>: no secret value may be in the file. grep -c reads to the end (-q could stop early), and the
+# positive control proves that the file really holds what we think it does.
+scan() {
+    local what=$1 file=$2 name hits bad=0
+    if ! grep -qa seatlock "$file"; then
+        red "FAIL  $what: empty or unreadable, nothing was checked"
+        return 1
+    fi
+    for name in "${SECRET_FILES[@]}"; do
+        hits=$(grep -caFf "$SECRETS_DIR/$name" "$file" || true)
+        if [ "$hits" != 0 ]; then
+            red "FAIL  $what contains $name"
+            bad=1
+        fi
+    done
+    [ $bad = 1 ] || green "OK    $what: none of the ${#SECRET_FILES[@]} values"
+    return $bad
+}
+
+scan_plan() {
+    local tmp rc=0
+    tmp=$(mktemp -d)
+    # A plan file is a zip: scan what is inside
+    unzip -p "$SECRETS/tfplan" > "$tmp/plan"
+    terraform -chdir="$SECRETS" show -json tfplan >> "$tmp/plan"
+    scan "the saved plan" "$tmp/plan" || rc=1
+    rm -r "$tmp"
+    return $rc
+}
+
+cmd_secrets_plan() {
+    check_account
+    tf_init "$SECRETS"
+    ensure_secret_files
+    (load_secret_vars; show_plan "$SECRETS")
+    scan_plan || { rm -f "$SECRETS/tfplan"; die "a value is in the plan file: plan deleted"; }
+    yellow "Plan saved. Apply it unchanged with: make aws-secrets-apply"
+}
+
+cmd_secrets_apply() {
+    check_account
+    tf_init "$SECRETS"
+    [ -f "$SECRETS/tfplan" ] || die "no saved plan: run make aws-secrets-plan first"
+    read -r -p "Write the planned secrets to SSM /seatlock/prod in account $ACCOUNT? Type yes: " answer
+    [ "$answer" = yes ] || die "not applied"
+    (load_secret_vars; terraform -chdir="$SECRETS" apply -input=false -no-color tfplan | tail -15)
+    rm -f "$SECRETS/tfplan" "$SECRETS/tfplan.txt"
+}
+
+kube() { KUBECONFIG="$KUBECONFIG_AWS" kubectl --request-timeout=20s "$@"; }
+
+# Ask ESO to read SSM now instead of at the next refreshInterval, and wait until it has
+cmd_secrets_sync() {
+    preflight >/dev/null
+    require_running
+    require_ip
+    local es before after ready i
+    for es in seatlock-jwt seatlock-db seatlock-admin; do
+        before=$(kube get externalsecret "$es" -n "$APP_NAMESPACE" -o jsonpath='{.status.refreshTime}')
+        # refreshTime has a resolution of one second
+        sleep 1
+        kube annotate externalsecret "$es" -n "$APP_NAMESPACE" "force-sync=$(date +%s)" --overwrite >/dev/null
+        for i in $(seq 1 30); do
+            read -r after ready < <(kube get externalsecret "$es" -n "$APP_NAMESPACE" \
+                -o jsonpath='{.status.refreshTime} {.status.conditions[?(@.type=="Ready")].status}{"\n"}')
+            [ "$after" != "$before" ] && [ "$ready" = True ] && break
+            [ "$i" != 30 ] || die "$es did not sync: kubectl -n $APP_NAMESPACE describe externalsecret $es"
+            sleep 2
+        done
+        green "$es synced at $after"
+    done
+    yellow "The pods still run with the old values until their revision is bumped in values-aws.yaml (docs/runbooks.md)"
+}
+
+# Read-only proof: file = SSM = Kubernetes Secret, and no value in the Terraform states or in git. Prints OK/FAIL only.
+cmd_secrets_check() {
+    check_account
+    local name rc=0 tmp dir value key secret
+    tmp=$(mktemp -d)
+    for name in "${SECRET_FILES[@]}"; do
+        value=$(aws ssm get-parameter --name "$(param_name "$name")" --with-decryption --query Parameter.Value --output text)
+        if [ "$value" = "$(cat "$SECRETS_DIR/$name")" ]; then green "OK    SSM $(param_name "$name") = your file"
+        else red "FAIL  SSM $(param_name "$name") differs from your file"; rc=1; fi
+        if [ "$(real_state)" = running ]; then
+            secret="seatlock-${name%%_*}"
+            key=${name^^}
+            if [ "$value" = "$(kube get secret "$secret" -n "$APP_NAMESPACE" -o "jsonpath={.data.$key}" | base64 -d)" ]; then
+                green "OK    Secret $secret/$key = SSM"
+            else red "FAIL  Secret $secret/$key differs from SSM (make aws-secrets-sync?)"; rc=1; fi
+        fi
+    done
+    unset value
+    for dir in "$SECRETS" "$PROD" "$SHARED"; do
+        tf_init "$dir"
+        terraform -chdir="$dir" state pull > "$tmp/state"
+        scan "Terraform state $(basename "$dir")" "$tmp/state" || rc=1
+    done
+    for dir in "$ROOT" "$GITOPS_DIR" "$ROOT/../seatlock-jenkins-lib"; do
+        # Contents and messages. Not the author lines: the admin logs in with the address the commits are signed with,
+        # which is public by nature (a login name, not a credential)
+        git -C "$dir" log --all -p --format='commit %H%n%B' > "$tmp/git"
+        scan "git history of $(basename "$(cd "$dir" && pwd)")" "$tmp/git" || rc=1
+    done
+    rm -r "$tmp"
+    return $rc
+}
+
+# First step of a rotation: a new value on this machine only (the old one is kept as <name>.prev). Nothing reaches AWS
+# until its number in stacks/secrets/main.tf is bumped and the plan is applied.
+cmd_secrets_new() {
+    local name=${1:-}
+    [ -s "$SECRETS_DIR/$name" ] && [ -n "$name" ] || die "usage: scripts/aws.sh secrets-new jwt_secret|db_password|admin_password"
+    cp -p "$SECRETS_DIR/$name" "$SECRETS_DIR/$name.prev"
+    generate_secret "$name"
+    green "new $name in $SECRETS_DIR (old: $name.prev). Next: bump ${name//_/-} in infra/terraform/stacks/secrets/main.tf"
 }
 
 # ------------------------------------------------------------------------------------------------------------ destroy
@@ -506,6 +677,9 @@ cmd_destroy() {
 cmd_destroy_all() {
     cmd_destroy
     preflight
+    tf_init "$SECRETS"
+    confirm_account "Also delete the secrets in SSM /seatlock/prod (your copies in $SECRETS_DIR stay)?"
+    (load_secret_vars; terraform -chdir="$SECRETS" destroy -input=false -no-color -auto-approve | tail -3)
     confirm_account "Also destroy the SHARED stack (ECR repositories: refused while they hold images; CI policy; budget)?"
     terraform -chdir="$SHARED" destroy -input=false -no-color -auto-approve | tail -3
 }
@@ -527,9 +701,14 @@ case "${1:-}" in
     kubeconfig) cmd_kubeconfig ;;
     ansible) shift; cmd_ansible "$@" ;;
     smoke) cmd_smoke ;;
+    secrets-plan) cmd_secrets_plan ;;
+    secrets-apply) cmd_secrets_apply ;;
+    secrets-sync) cmd_secrets_sync ;;
+    secrets-check) cmd_secrets_check ;;
+    secrets-new) shift; cmd_secrets_new "$@" ;;
     plan-destroy) cmd_plan_destroy ;;
     destroy) cmd_destroy ;;
     destroy-all) cmd_destroy_all ;;
     inventory) preflight >/dev/null; write_inventory ;;
-    *) sed -n '2,12p' "$0"; exit 2 ;;
+    *) sed -n '2,14p' "$0"; exit 2 ;;
 esac

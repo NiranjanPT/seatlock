@@ -19,7 +19,7 @@ VERSION ?= $(shell sed -n '/<artifactId>seatlock-parent<\/artifactId>/{n;s:.*<ve
         k8s-up k8s-down k8s-secrets k8s-tls k8s-push-minio argocd-up k8s-status \
         monitoring-secrets monitoring-status argocd-pause argocd-resume drill-redis drill-service drill-dlt \
         aws-plan aws-apply aws-up aws-start aws-stop aws-status aws-myip aws-hotspot aws-demo-open aws-demo-close aws-autostop-pause aws-autostop-resume aws-ssh \
-        aws-kubeconfig aws-ansible aws-smoke aws-plan-destroy aws-destroy aws-destroy-all
+        aws-kubeconfig aws-ansible aws-smoke aws-secrets-plan aws-secrets-apply aws-secrets-sync aws-secrets-check aws-plan-destroy aws-destroy aws-destroy-all
 
 help: ## List the available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -223,6 +223,18 @@ aws-ansible: ## Run the Ansible playbook (k3s, Traefik, ArgoCD, Secrets, root ap
 
 aws-smoke: ## scripts/smoke.sh against https://<host> with the AWS admin (credentials from ~/.config/seatlock/aws)
 	scripts/aws.sh smoke
+
+aws-secrets-plan: ## Plan the secrets in SSM Parameter Store (values from ~/.config/seatlock/aws, never in state or plan)
+	scripts/aws.sh secrets-plan
+
+aws-secrets-apply: ## Write the planned secrets to SSM (asks "yes"). Rotation: docs/runbooks.md "Rotating a secret"
+	scripts/aws.sh secrets-apply
+
+aws-secrets-sync: ## External Secrets reads SSM now instead of within the hour, and waits for it
+	scripts/aws.sh secrets-sync
+
+aws-secrets-check: ## Proof, OK/FAIL only: file = SSM = Secret, and no value in any Terraform state or git history
+	scripts/aws.sh secrets-check
 
 aws-plan-destroy: ## Show what aws-destroy would remove (nothing applied)
 	scripts/aws.sh plan-destroy
