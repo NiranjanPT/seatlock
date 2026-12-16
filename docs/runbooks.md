@@ -1,6 +1,6 @@
 # SeatLock runbooks
 
-One section per alert. Every Slack message in **#seatlock-alerts** links here ("what to do"). The alerts are defined
+One section per alert, then "Operations" (rotating a secret, External Secrets). Every Slack message in **#seatlock-alerts** links here ("what to do"). The alerts are defined
 in seatlock-gitops `charts/seatlock/templates/monitoring/prometheusrule.yaml` and unit-tested there
 (`tests/rules/`, `promtool test rules`). Alertmanager config: seatlock-gitops `monitoring/kube-prometheus-stack.yaml`.
 
@@ -364,3 +364,77 @@ with CSI volumes, for example EBS on EKS.
 - Or expand the PVC, if the StorageClass allows it.
 
 **Resolves:** above 15 %.
+
+# Operations
+
+## Rotating a secret
+
+Prod on AWS only (P17). The values live in SSM Parameter Store (`/seatlock/prod/*`); External Secrets Operator copies
+them into the Kubernetes Secrets; the pods read a Secret **only when they start**. On minikube: change `.env`, then
+`make k8s-secrets` and restart the deployments.
+
+**The steps every rotation shares** (instance running, `timedatectl` synced, `make aws-myip` or `aws-hotspot`):
+
+1. `scripts/aws.sh secrets-new admin_password` (or `jwt_secret`, `db_password`): a new random value in
+   `~/.config/seatlock/aws/`, the old one kept as `<name>.prev`. Nothing is printed and nothing reaches AWS yet.
+2. In `infra/terraform/stacks/secrets/main.tf` add 1 to that secret's number in `secret_versions`, commit. Terraform
+   cannot see a write-only value change; this number is what makes it write.
+3. `make aws-secrets-plan`, review (exactly one parameter, `value_wo_version` only), `make aws-secrets-apply`.
+4. `make aws-secrets-sync`: ESO reads SSM now instead of within the hour. `make aws-secrets-check`: file = SSM = Secret.
+   **The running pods still use the old value.**
+5. In seatlock-gitops `charts/seatlock/values-aws.yaml` add 1 to `secrets.<jwt|db|admin>.revision`, commit, push.
+   ArgoCD rolls exactly the services that use that Secret. Always after step 4, or new pods could start with the old value.
+6. Check the effect (below), then delete `<name>.prev`.
+
+**Back to the old value:** `mv <name>.prev <name>` in `~/.config/seatlock/aws/`, then steps 2 to 6 again with the next
+numbers. The numbers only ever go up.
+
+### Admin password
+- Effect: at its next start auth-service sees that the configured password no longer matches the stored hash, replaces the
+  hash and ends all the admin's sessions. Users notice nothing.
+- Check: auth's log has one line `admin password synced from secret store; N refresh tokens revoked`; a login with the
+  old password gives 401; `make aws-smoke` passes (it logs in with the new one).
+- An access token issued before the rotation stays valid until it expires (at most 15 minutes).
+- `ADMIN_EMAIL` is different: a new email **creates a second admin**. The old account stays an admin until someone
+  deletes it.
+
+### JWT secret (not executed yet)
+- **It does not log everyone out.** Access tokens signed with the old key stop working at once, but refresh tokens are
+  random values stored as hashes, independent of this key. The SPA refreshes silently and the user stays logged in.
+- **During the rollout** gateway, auth, catalog and booking do not all have the same key: expect 401s for a few minutes,
+  until all four are ready. Do it at a quiet moment.
+- If the key **leaked**, that is enough to stop forged tokens, once all four services run with the new one. If sessions may
+  be stolen too, end them all; everybody must log in again:
+  ```bash
+  export KUBECONFIG=~/.kube/seatlock-aws
+  kubectl -n seatlock-prod exec statefulset/postgres -- psql -U seatlock -d authdb -c \
+    "UPDATE refresh_tokens SET revoked_at = now(), revoked_reason = 'LOGOUT' WHERE revoked_at IS NULL"
+  ```
+
+### Database password (not executed yet)
+The Secret alone is not enough: PostgreSQL reads `POSTGRES_PASSWORD` only when it creates an empty data directory, so the
+role's password must be changed in the database too. Between steps 4 and 5:
+```bash
+export KUBECONFIG=~/.kube/seatlock-aws
+kubectl -n seatlock-prod exec -it statefulset/postgres -- psql -U seatlock -d postgres -c '\password seatlock'
+```
+- `\password` is ALTER ROLE done safely: it asks for the value without showing it and sends only its SCRAM hash, so the
+  password is not in the shell history, in `ps` or in PostgreSQL's log. Paste it from `~/.config/seatlock/aws/db_password`.
+- **Then do step 5 immediately.** Open connections keep working, but until auth, catalog and booking have restarted, every
+  new connection from an old pod is refused. This is why the restart is a deliberate commit and not automatic.
+- Check: all pods ready, `make aws-smoke`.
+- If it goes wrong: run `\password` again with the old value; the old pods recover by themselves.
+
+## External Secrets is down or a Secret is wrong
+- **Nothing breaks at once.** The Secrets stay in the cluster, so the apps keep running and can restart. Only new values
+  wait.
+- Look: `kubectl -n seatlock-prod get externalsecrets` (Ready?), `kubectl -n seatlock-prod describe externalsecret
+  seatlock-db` (events, never values), `kubectl -n external-secrets logs deploy/external-secrets`.
+- `AccessDenied` = the instance role (Terraform `modules/k3s-node/iam.tf`: `/seatlock/prod/*`, only from the Elastic IP).
+  Timeouts = the NetworkPolicy (seatlock-gitops `platform/external-secrets/manifests/`).
+- **A wrong ExternalSecret is not rejected when it is applied** (ESO's webhook is off): `scripts/validate.sh` in
+  seatlock-gitops catches it before the merge, the ArgoCD app's status after it.
+- **Without ESO** (last resort): in `values-aws.yaml` set `externalSecrets.enabled: false` and push, then
+  `kubectl -n seatlock-prod delete externalsecret seatlock-jwt seatlock-db seatlock-admin --cascade=orphan`
+  (**without `--cascade=orphan` the Secrets are deleted too**), then
+  `scripts/aws.sh ansible -e seatlock_secrets_from_ansible=true`.

@@ -15,8 +15,8 @@
 # WHAT THESE SECRETS ARE, honestly: a Kubernetes Secret is base64, an encoding, not encryption. minikube does not
 # encrypt Secrets at rest, so the values are readable in etcd on the node's volume and by anyone allowed to `get
 # secrets` in the namespace. Acceptable only for local, throwaway values.
-#   P16: encryption at rest on k3s (--secrets-encryption) if feasible.
-#   P17: External Secrets Operator replaces this script: the values live in AWS Secrets Manager.
+# k3s on AWS encrypts Secrets at rest (P16).
+# On AWS (P17) this script is not used: External Secrets reads the values from SSM Parameter Store.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NAMESPACE="${NAMESPACE:-seatlock-dev}"
