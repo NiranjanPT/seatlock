@@ -54,6 +54,34 @@ class RateLimitIT extends AbstractGatewayIT {
         assertThat(login("198.51.100.7")).as("trusted-proxies=0: the header is ignored").isEqualTo(429);
     }
 
+    /** P17 W4: anyone can register accounts, so a token must never buy another login bucket. Test burst: 3 logins. */
+    @Test
+    void loginsWithTwoUsersTokensFromOneIpShareOneBucket() {
+        String alice = TestTokens.bearer(TestTokens.user(UUID.randomUUID()));
+        String bob = TestTokens.bearer(TestTokens.user(UUID.randomUUID()));
+
+        assertThat(authPost("login", alice)).isEqualTo(200);
+        assertThat(authPost("login", bob)).isEqualTo(200);
+        assertThat(authPost("login", alice)).isEqualTo(200);
+
+        assertThat(authPost("login", bob)).as("bob made 1 attempt, but the IP made 3").isEqualTo(429);
+        assertThat(authPost("login", alice)).isEqualTo(429);
+        assertThat(BackendStubs.requests(AUTH)).as("refused attempts never reach auth").hasSize(3);
+    }
+
+    @Test
+    void aValidTokenAddsNoAttemptsToAnExhaustedIp() {
+        for (int i = 0; i < 3; i++) {
+            assertThat(login(null)).isEqualTo(200);
+        }
+        assertThat(login(null)).isEqualTo(429);
+
+        String fresh = TestTokens.bearer(TestTokens.user(UUID.randomUUID()));
+        assertThat(authPost("login", fresh)).as("login with a fresh user's token").isEqualTo(429);
+        assertThat(authPost("register", fresh)).as("register shares the bucket").isEqualTo(429);
+        assertThat(BackendStubs.requests(AUTH)).hasSize(3);
+    }
+
     @Test
     void loginBucketIsSeparateFromBrowsing() {
         for (int i = 0; i < 3; i++) {
@@ -108,6 +136,14 @@ class RateLimitIT extends AbstractGatewayIT {
                         h.set("X-Forwarded-For", forwardedFor);
                     }
                 })
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"email\":\"a@b.c\",\"password\":\"x\"}")
+                .exchange()
+                .returnResult(Void.class).getStatus().value();
+    }
+
+    private int authPost(String endpoint, String authorization) {
+        return client.post().uri("/api/v1/auth/" + endpoint)
+                .header(HttpHeaders.AUTHORIZATION, authorization)
                 .contentType(MediaType.APPLICATION_JSON).bodyValue("{\"email\":\"a@b.c\",\"password\":\"x\"}")
                 .exchange()
                 .returnResult(Void.class).getStatus().value();

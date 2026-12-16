@@ -22,8 +22,8 @@ import reactor.core.publisher.Mono;
  * ProblemDetail with {@code Retry-After}, like every other error. The {@code X-RateLimit-*} headers from the limiter
  * are passed through, so well-behaved clients can slow down before they hit the limit.
  *
- * <p>Key: the verified user id when the request carries a valid token, otherwise the client IP (see
- * {@link RateLimitPolicy#key} and {@link ClientAddressResolver}). Policy: {@link RateLimitPolicy#forRequest}.
+ * <p>Key: the verified user id when the request carries a valid token, otherwise the client IP; login and register are
+ * always charged to the client IP (see {@link RateLimitPolicy#key} and {@link ClientAddressResolver}). Policy: {@link RateLimitPolicy#forRequest}.
  */
 @Component
 public class RateLimitFilter implements GlobalFilter, Ordered {

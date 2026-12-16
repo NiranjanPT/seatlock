@@ -31,6 +31,14 @@ class RateLimitPolicyTest {
     void keyIsTheUserWhenKnownOtherwiseTheIpAndAlwaysPrefixedByThePolicy() {
         assertThat(RateLimitPolicy.BOOKING_WRITES.key("u-1", "10.0.0.1")).isEqualTo("booking-writes:user:u-1");
         assertThat(RateLimitPolicy.AUTH.key(null, "10.0.0.1")).isEqualTo("auth:ip:10.0.0.1");
+        assertThat(RateLimitPolicy.DEFAULT.key("u-1", "10.0.0.1")).isEqualTo("default:user:u-1");
         assertThat(RateLimitPolicy.DEFAULT.key(null, "10.0.0.1")).isNotEqualTo(RateLimitPolicy.AUTH.key(null, "10.0.0.1"));
+    }
+
+    @Test
+    void loginAndRegisterAreAlwaysChargedToTheIpEvenForAKnownUser() {
+        assertThat(RateLimitPolicy.AUTH.key("u-1", "10.0.0.1"))
+                .isEqualTo(RateLimitPolicy.AUTH.key("u-2", "10.0.0.1"))
+                .isEqualTo("auth:ip:10.0.0.1");
     }
 }

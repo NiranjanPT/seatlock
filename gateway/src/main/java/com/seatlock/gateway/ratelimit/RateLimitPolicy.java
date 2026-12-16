@@ -15,7 +15,7 @@ public enum RateLimitPolicy {
     /** Everything else: browsing, history, the WebSocket handshake. */
     DEFAULT("default"),
 
-    /** POST login/register: strict and per client IP, because the caller has no token yet (brute-force protection). */
+    /** POST login/register: strict and always per client IP, even with a valid token (brute-force protection). */
     AUTH("auth"),
 
     /** POST holds and POST bookings (checkout): seat-locking writes, stricter per user to stop seat hoarding bots. */
@@ -55,12 +55,14 @@ public enum RateLimitPolicy {
 
     /**
      * The bucket key: {@code <policy>:user:<userId>} for a valid token, otherwise {@code <policy>:ip:<address>}.
+     * {@link #AUTH} is the exception: always the IP. Anyone can register accounts, so with a bucket per user every
+     * account's token would buy another 10 login attempts from the same address (P17 W4).
      *
      * <p>Why the user id when there is one: many users can share one IP (an office NAT, a mobile carrier), and one user
      * can switch IPs; the user is who we want to limit. Anonymous callers only have an IP. The policy prefix matters
      * because RedisRateLimiter builds its Redis key from this string alone.
      */
     public String key(String userId, String clientIp) {
-        return userId != null ? id + ":user:" + userId : id + ":ip:" + clientIp;
+        return userId != null && this != AUTH ? id + ":user:" + userId : id + ":ip:" + clientIp;
     }
 }

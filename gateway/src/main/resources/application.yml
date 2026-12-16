@@ -126,7 +126,7 @@ seatlock:
         burst-capacity: ${RATE_LIMIT_DEFAULT_BURST:40}
         requested-tokens: 1
       auth:
-        # POST login/register per client IP: 10 at once, then 1 every 6 s (10/min) - brute-force protection
+        # POST login/register per client IP, with or without a token: 10 at once, then 1 every 6 s (10/min)
         replenish-rate: ${RATE_LIMIT_AUTH_REPLENISH:1}
         burst-capacity: ${RATE_LIMIT_AUTH_BURST:60}
         requested-tokens: ${RATE_LIMIT_AUTH_TOKENS:6}
