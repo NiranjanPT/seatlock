@@ -10,5 +10,5 @@
     - kubeconfig         # ~/.kube/seatlock-aws on the operator's machine (0600)
     - traefik            # Let's Encrypt (ACME HTTP-01), HTTP->HTTPS, client IP kept, ACME storage persisted
     - argocd             # pinned ArgoCD via k3s' Helm controller + a NetworkPolicy that keeps it away from IMDS
-    - seatlock_secrets   # the app Secrets until P17 (External Secrets) replaces them
+    - seatlock_secrets   # the app's namespace; its Secrets only as a fallback (normally External Secrets, P17)
     - gitops_root        # the app of apps for AWS: argocd/aws/root.yaml -> seatlock-prod

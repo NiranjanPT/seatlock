@@ -18,7 +18,11 @@ gitops_dir: "{{ playbook_dir }}/../../../seatlock-gitops"
 # App namespace on AWS
 seatlock_namespace: seatlock-prod
 
-# Secrets until P17: generated once on the operator's machine, kept there (0700 dir, 0600 files), never printed
+# The app's Secrets come from SSM Parameter Store through External Secrets Operator (P17): Ansible creates none.
+# true = the fallback without ESO: Ansible writes them from the operator's files (-e seatlock_secrets_from_ansible=true,
+# only with externalSecrets.enabled=false in values-aws.yaml, or ESO and Ansible overwrite each other)
+seatlock_secrets_from_ansible: false
+# The operator's copy of the values (0700 dir, 0600 files), never printed; scripts/aws.sh reads the same files
 seatlock_secrets_dir: "{{ lookup('env', 'HOME') }}/.config/seatlock/aws"
 
 # Monitoring on AWS (P16 decision: off, memory). true = the optional slim kube-prometheus-stack app.
