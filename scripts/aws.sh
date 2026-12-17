@@ -465,13 +465,39 @@ cmd_kubeconfig() {
     green "kubeconfig: $KUBECONFIG_AWS (0600, server https://$ip:6443). KUBECONFIG=$KUBECONFIG_AWS kubectl get nodes"
 }
 
+# The playbook runs with ONE known Ansible: the pipx install (package "ansible", which bundles the collections), never
+# whatever comes first on PATH. Another ansible-playbook earlier on PATH (Anaconda's, for example) has no collections
+# and fails only at the first task that needs one. Override: ANSIBLE_PLAYBOOK=/path/to/ansible-playbook make aws-ansible
+ANSIBLE_PLAYBOOK="${ANSIBLE_PLAYBOOK:-$HOME/.local/bin/ansible-playbook}"
+# Every collection the playbook (or a role) may use; checked before anything connects to the node
+ANSIBLE_COLLECTIONS=(ansible.posix kubernetes.core amazon.aws community.general)
+
+# Fail fast, before the node is touched, unless that ansible-playbook exists and sees every required collection.
+# The ansible-galaxy next to it is asked, so the check sees the same Python environment the playbook will run in.
+check_ansible() {
+    local galaxy installed c missing=()
+    [ -x "$ANSIBLE_PLAYBOOK" ] ||
+        die "no ansible-playbook at $ANSIBLE_PLAYBOOK. Install: pipx install --include-deps ansible (or set ANSIBLE_PLAYBOOK)"
+    galaxy="$(dirname "$ANSIBLE_PLAYBOOK")/ansible-galaxy"
+    [ -x "$galaxy" ] || die "no ansible-galaxy next to $ANSIBLE_PLAYBOOK: cannot check the collections"
+    installed=$("$galaxy" collection list 2>/dev/null | awk '{print $1}') ||
+        die "$galaxy collection list failed"
+    for c in "${ANSIBLE_COLLECTIONS[@]}"; do
+        grep -qxF "$c" <<<"$installed" || missing+=("$c")
+    done
+    [ ${#missing[@]} -eq 0 ] ||
+        die "$ANSIBLE_PLAYBOOK is missing the collection(s) ${missing[*]}. Install: $galaxy collection install ${missing[*]}"
+    echo "ansible: $ANSIBLE_PLAYBOOK ($("$ANSIBLE_PLAYBOOK" --version 2>/dev/null | head -1)), collections OK: ${ANSIBLE_COLLECTIONS[*]}"
+}
+
 cmd_ansible() {
+    check_ansible
     preflight >/dev/null
     require_running
     require_ip
     write_inventory
     cd "$ANSIBLE_DIR"
-    ansible-playbook -i inventory/aws.yml site.yml "$@"
+    "$ANSIBLE_PLAYBOOK" -i inventory/aws.yml site.yml "$@"
 }
 
 cmd_smoke() {
