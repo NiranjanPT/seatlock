@@ -548,7 +548,7 @@ make k8s-status       # minikube, ArgoCD sync/health, pods, image tag, HPA, Nexu
   autoscales 1-2 (HPA on CPU); PodDisruptionBudgets; NetworkPolicies are in the chart but off on minikube (its CNI does
   not enforce them) and on for k3s.
 - **Secrets** are Kubernetes Secrets created from `.env` by `make k8s-secrets`: base64, not encrypted at rest on
-  minikube. External Secrets (AWS Secrets Manager) replaces them in P17.
+  minikube. On AWS they come from SSM Parameter Store through External Secrets instead (see [Secrets](#secrets)).
 - **Memory:** the cluster (all pods, monitoring included) needs about 5-5.5 GiB of its 7 GiB cap; Nexus must run for
   pulls. Stop SonarQube when no pipeline runs, and stop the cluster (`make k8s-down`) before a pipeline run on a 16 GB
   host.
@@ -633,6 +633,54 @@ No NAT gateway, load balancer, EKS or managed databases. Spent by 14 Dec 2026, a
 
 Design, verification and findings: [docs/progress/P16.md](docs/progress/P16.md),
 [docs/interview-notes.md](docs/interview-notes.md#p16--aws-terraform-ansible-k3s-gitops-prod).
+
+## Secrets
+
+No secret value is in git, in a Terraform state or plan, in a Helm value or in a log. Where each value lives:
+
+| Environment | Source of truth | How it reaches the pods |
+|---|---|---|
+| local (`docker compose`, `mvnw`) | `.env` (git-ignored) | environment variables |
+| minikube | `.env` | `make k8s-secrets` writes the Kubernetes Secrets `seatlock-{jwt,db,admin,s3,registry}` |
+| AWS prod | **SSM Parameter Store**, `/seatlock/prod/*` (SecureString, AWS-managed key) | **External Secrets Operator** renders `seatlock-jwt`, `seatlock-db`, `seatlock-admin` |
+
+The chart only names the Secrets and their keys, so a Deployment does not know where a value comes from.
+
+**On AWS (P17):**
+```
+~/.config/seatlock/aws/* (0600) ─TF_VAR (ephemeral)─► Terraform stacks/secrets ─value_wo (write-only)─► SSM
+SSM ─read with the instance profile (IMDSv2), /seatlock/prod/* only, only from the Elastic IP─► ESO ─► Secret ─► pod
+```
+- **Terraform writes without storing.** The values are write-only arguments (`value_wo`), so they are sent to AWS and
+  never kept in the state or a plan file. Terraform therefore cannot see that a value changed: `value_wo_version` per
+  secret says so. The secrets have their own stack and state (`stacks/secrets`), so start, stop and myip never need a
+  value.
+- **The node reads, nobody else.** The node role may read `/seatlock/prod/*` and only from the node's Elastic IP
+  (`aws:SourceIp`, taken from the EIP resource, never a literal), so copied instance credentials are useless elsewhere.
+  There is no access key on the cluster. The `ClusterSecretStore` serves the namespace `seatlock-prod` only.
+- **NetworkPolicy:** ESO's pod accepts no ingress and may reach DNS, the API server, IMDS and public HTTPS (a
+  NetworkPolicy cannot match a DNS name like SSM's, and an SSM VPC endpoint costs money). In `seatlock-prod` only
+  catalog may reach IMDS (and S3, for presigned poster URLs); SSM is blocked for every app pod.
+- **One ESO pod, no admission webhook** (its webhook and cert-controller would be two more pods on an 8 GiB node). The
+  gap: an invalid `ExternalSecret` or `ClusterSecretStore` is not rejected at admission, only by the CRD's schema. The
+  guards are kubeconform in seatlock-gitops' `scripts/validate.sh` (CI) and ArgoCD's sync status.
+- **Why Parameter Store and not Secrets Manager:** standard parameters are free; Secrets Manager costs $0.40 per secret
+  per month and adds managed rotation and replicas, which SeatLock does not use.
+- **ESO owns the Secrets:** a deleted Secret is back within seconds, with the same value. A parameter that disappears
+  from SSM never empties a Secret in use (`deletionPolicy: Retain`), and ArgoCD never prunes an ExternalSecret.
+- **Rotation** ([docs/runbooks.md](docs/runbooks.md), "Rotating a secret"): new value in the file → `value_wo_version`
+  + 1 (a commit without the value) → `make aws-secrets-apply` → `make aws-secrets-sync` → `secrets.<name>.revision` + 1
+  in `values-aws.yaml`, which restarts only the pods that read that Secret. auth applies a changed `ADMIN_PASSWORD` to
+  the bootstrap admin at startup and ends the admin's sessions.
+
+| Target | What it does |
+|---|---|
+| `aws-secrets-plan`, `aws-secrets-apply` | plan / write the parameters (values from `~/.config/seatlock/aws`) |
+| `aws-secrets-sync` | ESO reads SSM now instead of within the hour, and waits for it |
+| `aws-secrets-check` | OK/FAIL only, never a value: file = SSM = Secret, and no value in any Terraform state or git history |
+
+Design, verification and findings: [docs/progress/P17.md](docs/progress/P17.md),
+[docs/interview-notes.md](docs/interview-notes.md#p17--secrets-ssm-parameter-store--external-secrets).
 
 ## Observability (Prometheus, Grafana, Alertmanager → Slack, Loki)
 

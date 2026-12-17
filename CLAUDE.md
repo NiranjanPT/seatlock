@@ -110,12 +110,24 @@ container memory modest.
     for the app. CI's "Deploy dev (gitops)" commits the image tag (a sha, never `main-latest`) to `values-dev.yaml`;
     rollback = `git revert`. The prod approval (`input`, 15 min, `agent none`): approved = tag `prod-<sha>` in ECR + commit
     the sha to `values-aws.yaml` (ArgoCD app `seatlock-prod`); rejected/timed out = recorded, nothing deployed. AWS = k3s on
-    one EC2 node only (EKS dropped, P16 F2). Secrets never in git: the chart names existing Secrets (`make k8s-secrets`/`k8s-tls`; External Secrets in
-    P17). Dev images from Nexus as `nexus:8092` (Nexus joins the minikube network; `--insecure-registry` for that name
+    one EC2 node only (EKS dropped, P16 F2). Secrets never in git: the chart names existing Secrets (`make k8s-secrets`/`k8s-tls` on minikube; External
+    Secrets on AWS, Decision 14). Dev images from Nexus as `nexus:8092` (Nexus joins the minikube network; `--insecure-registry` for that name
     only); TLS by mkcert on `seatlock.local` (+ `s3.`, `argocd.`, `mail.`); ingress-nginx addon on minikube despite its
     March 2026 retirement (local only; Traefik on k3s in P16). NetworkPolicies in the chart, off on minikube (kindnet
     does not enforce them), on for k3s. Renovate opens PRs; `renovate/*` branches are built in Jenkins by hand only.
     Approved 6 Dec 2026 (P14).
+14. **Secrets on AWS = SSM Parameter Store + External Secrets Operator** (not Secrets Manager: standard parameters are
+    free). `/seatlock/prod/{jwt-secret,db-username,db-password,admin-email,admin-password}` (SecureString, key
+    `aws/ssm`), written by Terraform `stacks/secrets` (own state) with write-only `value_wo` + ephemeral variables, so no
+    value is in any state or plan; rotation = new value in `~/.config/seatlock/aws/` + `secret_versions` + 1 (a commit
+    without the value), `make aws-secrets-apply` → `aws-secrets-sync` → `secrets.<name>.revision` + 1 in
+    `values-aws.yaml` (ArgoCD rolls only that Secret's consumers; no Reloader). ESO 2.15.0 (ArgoCD app
+    `external-secrets`, one pod, no webhook) reads with the instance profile; ClusterSecretStore `aws-parameter-store`
+    limited to `seatlock-prod`; the node role reads `/seatlock/prod/*` only and only from the Elastic IP
+    (`aws:SourceIp`). ExternalSecrets render the unchanged `seatlock-{jwt,db,admin}` (`creationPolicy: Owner`,
+    `deletionPolicy: Retain`, ArgoCD `Prune=false`, refresh 1h). auth syncs a changed `ADMIN_PASSWORD` to the bootstrap
+    admin at startup and ends the admin's sessions. Ansible writes no app Secret (fallback `seatlock_secrets_from_ansible`).
+    minikube keeps `make k8s-secrets`. `make aws-secrets-check` prints OK/FAIL only. Approved 16 Dec 2026 (P17).
 
 ## Conventions
 - Package root `com.seatlock.<service>`; layers: `api` (controllers, DTOs) / `domain` / `service` / `repository` / `config`.
@@ -193,7 +205,8 @@ container memory modest.
   **https://54-253-95-49.sslip.io**, bucket `seatlock-posters-969788248493` (`uploads/` expires in 1 day), auto-stop =
   scheduler 01:30 Asia/Kolkata + CloudWatch alarm CPU < 20 % for 60 min). Ansible `infra/ansible` (k3s v1.37.3+k3s1,
   secrets encryption, ECR pulls by instance role, Traefik + Let's Encrypt `le` (staging→prod runbook in P16.md),
-  ArgoCD `seatlock-root-aws` → `seatlock-prod`, namespace `seatlock-prod`, Secrets from `~/.config/seatlock/aws/`).
+  ArgoCD `seatlock-root-aws` → `seatlock-prod`, namespace `seatlock-prod`; app Secrets from SSM via ESO, Decision 14;
+  `~/.config/seatlock/aws/` = the operator's copy, Terraform's input; `make aws-ansible` runs `~/.local/bin/ansible-playbook`).
   Monitoring and MinIO off on AWS; Mailpit by port-forward. `make aws-*` via `scripts/aws.sh` (guarded applies, real-state
   sync, IP check). **Every session: `timedatectl` synced, then `make aws-myip`** (`aws-hotspot` = Jio 152.56.0.0/14 for
   SSH/kubectl, F-N1), `aws-start` (waits for the page, then the APIs, ~4-5 min: F-S1); `aws-autostop-pause` for a session past 01:30 and ALWAYS `aws-autostop-resume` +

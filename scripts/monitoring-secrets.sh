@@ -31,8 +31,8 @@
 #   SLACK_ALERTS_TOKEN=...   skip the prompt (CI-free local use; the env of this shell only)
 #   SLACK_ALERTS_CHANNEL     default #seatlock-alerts
 #
-# Same honesty as k8s-secrets.sh: Secrets are base64 on minikube, not encrypted at rest. P17 moves these values to
-# AWS Secrets Manager (External Secrets Operator), keeping the Secret names.
+# Same honesty as k8s-secrets.sh: Secrets are base64 on minikube, not encrypted at rest. These stay local: monitoring is
+# off on AWS, so P17 (SSM Parameter Store + External Secrets) has no parameters for them.
 set -euo pipefail
 MON_NS="${MONITORING_NAMESPACE:-monitoring}"
 APP_NS="${NAMESPACE:-seatlock-dev}"

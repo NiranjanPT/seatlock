@@ -2549,7 +2549,7 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 **Secrets: honest about what they are**
 - The chart never contains a secret; it names Secrets that a script creates from `.env` (values through stdin, never
   on a command line). A Kubernetes Secret is base64, not encryption, and minikube doesn't encrypt etcd: fine for
-  throwaway local values only. P16: encryption at rest on k3s; P17: External Secrets from AWS Secrets Manager, with
+  throwaway local values only. P16: encryption at rest on k3s; P17: External Secrets from SSM Parameter Store, with
   the same Secret names so the chart doesn't change.
 
 **HTTPS on a laptop: TLS, SigV4 and the cookie**
@@ -2929,3 +2929,113 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
   let the CLI paginate.
 - **`pgrep -f` matches the shell that runs it** when the pattern is on its own command line (it killed my shell
   again).
+
+## P17 – Secrets: SSM Parameter Store + External Secrets
+
+### Why, for interviews
+
+**The shape: one source of truth, values never stored on the way**
+- **Before P17,** Ansible wrote the three app Secrets on AWS from files on my laptop. The values were only where I
+  had last put them, and a rotation meant re-running Ansible.
+- **Now SSM Parameter Store is the source of truth** (`/seatlock/prod/*`, SecureString with the AWS-managed key).
+  Terraform writes it, External Secrets Operator (ESO) reads it, and it renders **the same Secret names and keys** as
+  before. The chart's Deployments didn't change, and the migration adopted the live Secrets with no value change
+  (same object uid, same hashes, owner now the ExternalSecret).
+- **Terraform without the values in its state:** the parameters use write-only arguments (`value_wo`), and the input
+  variables are `ephemeral`. AWS receives the value, but the state and the saved plan never contain it; I proved
+  that with a search of both. The catch: Terraform can't tell that a value changed, so a committed
+  `value_wo_version` per secret says so. A rotation is then a commit with a number in it, never a value.
+- **Its own stack and state** (`stacks/secrets`): start, stop and myip plan the `prod` stack many times a day and
+  must never need a secret.
+- **Why Parameter Store, not Secrets Manager:** standard parameters are free, while Secrets Manager costs $0.40 per
+  secret per month. Its extras (managed rotation, cross-region replicas) do nothing for one node. The KMS decrypts
+  stay inside the free tier.
+
+**Who can read a secret**
+- **The node's instance profile, nobody else:** no access key on the cluster. The ClusterSecretStore has no `auth`
+  block, so ESO uses the SDK's default chain, which ends at IMDSv2.
+- **The policy is narrow in two directions:**
+  - only `/seatlock/prod/*`, not `/seatlock/*`;
+  - only from the node's Elastic IP (`aws:SourceIp`, taken from the EIP resource in Terraform, never a literal).
+    Instance credentials copied off the node are useless for SSM anywhere else. The IAM simulation shows prod allowed
+    from the EIP, denied from another address, and `/seatlock/dev/*` denied.
+- **Inside the cluster:** k3s has no IRSA, so every pod that reaches IMDS gets the node role. That's why the
+  NetworkPolicies matter: only catalog may reach IMDS (for S3), and its policy blocks SSM. ESO is the only pod that
+  reaches both.
+- **A cluster-wide store limited to one namespace:** a ClusterSecretStore needs cluster-wide Secret RBAC for ESO, so
+  its `conditions` let only ExternalSecrets in `seatlock-prod` use it. An ExternalSecret in `default` was refused.
+
+**Rotation that is a git change**
+- **ESO refreshes every hour** (`make aws-secrets-sync` = now), but a pod reads env vars only at start.
+- **So each Secret has a `revision` in the values file,** rendered as a pod annotation only on the services that
+  read that Secret. Bumping it is a commit; ArgoCD then rolls exactly those services.
+- **Why not Reloader?** It's another pod, and it would restart the services on a DB password change *before* the
+  `ALTER ROLE` has run. The runbook has the order.
+- **The admin password reaches the login:** before P17, the seeder only ever *created* the admin, so a rotated secret
+  would have changed nothing. Now auth compares the configured password with the stored hash at startup. On a
+  mismatch, it replaces the hash (compare-and-set, so two replicas can't both win) and ends the admin's sessions, in
+  one transaction, with one audit line and a counter. If the email or password is empty, it never touches the admin.
+- **The drill, on prod:** version 1 → 2, then the new password got 200, the old one 401 and both old sessions 401.
+  There was one audit line (6 tokens revoked), and only auth-service restarted. Then back with 2 → 3.
+
+**Things I found by measuring**
+- **W1, the IAM simulator denied everything, S3 and ECR included.** The account is in an AWS organization whose
+  policy restricts regions. The simulator needs `aws:RequestedRegion` in its context, which every real request
+  carries; with it, the role was allowed.
+- **W4, the login rate limit could be multiplied** (fixed, verified on prod): the gateway keyed the `auth` bucket by
+  user id whenever a request carried a valid token, login included. Every account an attacker registered gave them
+  another 10 login attempts from the same IP. Login and register are now always keyed by the client IP.
+- **Ansible on the wrong PATH:** Anaconda's `ansible-playbook` came first and had no collections. It failed only at
+  the first task that needed one. `aws.sh` now pins the pipx install and checks its collections before it connects.
+
+### Likely questions (short model answers)
+1. **"How do you keep secrets out of Terraform state?"**
+   - Normally you can't: any value you pass to a resource lands in the state in plain text. Encrypting the state
+     bucket helps, but everybody who can read it sees every secret.
+   - Terraform 1.11+ has **write-only arguments**: `value_wo` is sent to the provider and never stored. With
+     `ephemeral` variables, the value isn't in a saved plan either.
+   - The cost: Terraform can't detect a changed value. A `value_wo_version` you bump by hand tells it to write again.
+     I keep those numbers in a committed map, so the history shows *when* a secret was rotated but never the value.
+   - I proved it: in the state every parameter has `has_value_wo=true` and an empty `value`. A search of all three
+     states, the plan file and git for the four values found nothing.
+2. **"Why External Secrets and not Sealed Secrets or SOPS?"**
+   - With Sealed Secrets or SOPS, the encrypted value lives in git, and rotation means re-encrypting and committing.
+     The decryption key then becomes the secret to protect.
+   - With ESO, git holds only *where* a value is (`/seatlock/prod/jwt-secret`), and AWS holds the value, its access
+     policy and an audit trail. The cluster authenticates with the instance role, with no key to distribute.
+   - The trade-off: one more controller (35-38 MiB here) and a runtime dependency on SSM. But Secrets persist in the
+     cluster, so an SSM or ESO outage doesn't stop running pods or a restart. It only delays a rotation.
+3. **"What happens if someone steals the node's credentials?"**
+   - From inside a pod: only pods that can reach IMDS get them. The NetworkPolicies allow that for catalog (to presign
+     S3 URLs) and ESO only, and catalog can't reach SSM.
+   - From outside: the SSM statement requires `aws:SourceIp` = the node's Elastic IP, so the stolen keys can't read
+     a parameter from anywhere else. The IAM simulation shows exactly that.
+   - It's defence in depth, not a cure: on the node itself the role can read prod's secrets. The real fix is per-pod
+     identity (IRSA/EKS Pod Identity), which k3s doesn't have.
+4. **"You rotate the JWT secret. What breaks?"**
+   - All four services verify HS256 with the same key (gateway, auth, catalog, booking). Until all four have rolled,
+     some return 401 for tokens that others signed, so rotate in a quiet moment.
+   - It does **not** log everyone out. Refresh tokens are opaque and stored as hashes, not JWTs, so only the
+     15-minute access tokens become invalid, and the SPA refreshes silently. To force a logout, the runbook revokes
+     all refresh tokens as an extra step.
+   - Better later: a key id (`kid`) and two active keys, so a rotation has no 401 window.
+5. **"How do you restart only the pods whose secret changed?"**
+   - The chart puts `seatlock.dev/secret-<name>-revision` on each pod template, but only on Deployments that reference
+     that Secret. It works that out from their own `secretKeyRef`s, so there's no second list to forget.
+   - Rotation is then: new value in SSM → `aws-secrets-sync` → revision + 1 in `values-aws.yaml` → ArgoCD rolls
+     exactly those Deployments. The rollout is in git with a reason, and a `git revert` undoes it.
+   - Reloader would restart pods the moment a Secret changes. For the DB password that's too early: the new password
+     works only after `ALTER ROLE`, so the order of steps belongs to the operator.
+
+### Gotchas
+- **ESO adopts an existing Secret** that no other ExternalSecret owns (`creationPolicy: Owner`). That's what makes an
+  in-place migration possible, but deleting the ExternalSecret then deletes the Secret: hence `Prune=false` in ArgoCD
+  and `deletionPolicy: Retain`.
+- **ESO copies the ExternalSecret's labels to the Secret,** ArgoCD's instance label included, unless
+  `target.template.metadata` is written out. ArgoCD would then show the Secret as its own resource and try to prune it.
+- **No admission webhook** (one pod instead of three): an invalid ExternalSecret is caught by kubeconform in CI and
+  ArgoCD's sync status, not at `kubectl apply`.
+- **A NetworkPolicy can't name SSM:** ESO's egress is "public 443 except private and link-local ranges". A VPC
+  interface endpoint would allow a tighter rule, but it costs money.
+- **"which ansible-playbook" is not "which collections":** check the collections with the `ansible-galaxy` *next to*
+  the binary you run, so both see the same Python environment.
