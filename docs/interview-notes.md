@@ -2973,8 +2973,12 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
   `ALTER ROLE` has run. The runbook has the order.
 - **The admin password reaches the login:** before P17, the seeder only ever *created* the admin, so a rotated secret
   would have changed nothing. Now auth compares the configured password with the stored hash at startup. On a
-  mismatch, it replaces the hash (compare-and-set, so two replicas can't both win) and ends the admin's sessions, in
-  one transaction, with one audit line and a counter. If the email or password is empty, it never touches the admin.
+  mismatch, it replaces the hash (compare-and-set, so two replicas can't both win) and revokes the admin's refresh
+  tokens, in one transaction. After the commit it writes one audit line ("admin password synced from secret store; N
+  refresh tokens revoked", never a value) and counts `seatlock_auth_admin_password_synced_total`.
+- **Fail-safe:** if the email or password is empty or missing, it never touches the existing admin (a WARN without
+  values, and startup continues). A USER with that email is never promoted. A restart without a change writes no
+  audit line and leaves the counter at 0, which the 18 Dec proof showed on prod.
 - **The drill, on prod:** version 1 → 2, then the new password got 200, the old one 401 and both old sessions 401.
   There was one audit line (6 tokens revoked), and only auth-service restarted. Then back with 2 → 3.
 
@@ -2985,6 +2989,12 @@ Full findings, statuses and commits: [progress/audit-P0-P2.md](progress/audit-P0
 - **W4, the login rate limit could be multiplied** (fixed, verified on prod): the gateway keyed the `auth` bucket by
   user id whenever a request carried a valid token, login included. Every account an attacker registered gave them
   another 10 login attempts from the same IP. Login and register are now always keyed by the client IP.
+  - **On prod (18 Dec):** limits read from the deployment (burst 60, 6 tokens per request, 1 token/s = 10 at once,
+    then 1 every 6 s). Three accounts, registering and logging in with their own tokens, shared one counter:
+    `X-RateLimit-Remaining` fell 54 → 0 across all of them, 12 requests passed (10 + 2 refilled in 13 s), then 429
+    for any account and for a new register. Redis held one key, `auth:ip:<client IP>`, and no per-user key.
+  - **Spoofing:** a client-supplied `X-Forwarded-For: 1.2.3.4` did not reset the limit. The gateway trusts exactly
+    one proxy (`TRUSTED_PROXIES=1`), so it reads the entry Traefik appends, never the ones the client wrote.
 - **Ansible on the wrong PATH:** Anaconda's `ansible-playbook` came first and had no collections. It failed only at
   the first task that needed one. `aws.sh` now pins the pipx install and checks its collections before it connects.
 
